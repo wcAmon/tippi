@@ -4,6 +4,11 @@ import { useStore, type Tab } from "../store";
 import { FileViewer } from "./FileViewer";
 import { TerminalView } from "./TerminalView";
 
+// Stable identity: the backend keeps the dead session (alive=false) until the
+// next syncTerminalTabs, so on-exit needs no per-tab work here. A module-level
+// constant avoids handing TerminalView a fresh function every render.
+const noopOnExit = () => {};
+
 interface LaunchOption {
   key: "shell" | "claude" | "codex";
   label: string;
@@ -57,16 +62,16 @@ function NewTabMenu({
 }
 
 export function MainArea() {
-  const {
-    tabs,
-    activeTabId,
-    addTerminalTab,
-    syncTerminalTabs,
-    closeTab,
-    setActive,
-    fileRoot,
-    workspaceBootstrapped,
-  } = useStore();
+  // Per-field selectors: a bare useStore() here would re-render MainArea (and
+  // every TerminalView under it) on every chat streaming token.
+  const tabs = useStore((s) => s.tabs);
+  const activeTabId = useStore((s) => s.activeTabId);
+  const addTerminalTab = useStore((s) => s.addTerminalTab);
+  const syncTerminalTabs = useStore((s) => s.syncTerminalTabs);
+  const closeTab = useStore((s) => s.closeTab);
+  const setActive = useStore((s) => s.setActive);
+  const fileRoot = useStore((s) => s.fileRoot);
+  const workspaceBootstrapped = useStore((s) => s.workspaceBootstrapped);
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
@@ -167,12 +172,7 @@ export function MainArea() {
                 <TerminalView
                   sessionId={t.sessionId}
                   active={t.id === activeTabId}
-                  onExit={() => {
-                    // Backend keeps the session in the map with alive=false; we'll
-                    // pick that up next time syncTerminalTabs runs. For immediate
-                    // visual feedback we don't remove the tab — the green dot in
-                    // the tab bar simply turns gray.
-                  }}
+                  onExit={noopOnExit}
                 />
               ) : (
                 <FileViewer tab={t} active={t.id === activeTabId} />

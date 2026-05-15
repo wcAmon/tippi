@@ -493,11 +493,77 @@ pub async fn pty_replay(
         .ok_or_else(|| format!("no such session: {}", args.session_id))?;
     drop(sessions);
     let snapshot = session.buffer.lock().unwrap().snapshot();
+    let safe = strip_terminal_queries(&snapshot);
     let engine = base64::engine::general_purpose::STANDARD;
     Ok(PtyReplay {
         session_id: args.session_id,
-        data_b64: engine.encode(&snapshot),
+        data_b64: engine.encode(&safe),
     })
+}
+
+/// Remove terminal *query* sequences from a buffer before it is replayed into
+/// a freshly-created xterm.
+///
+/// Background: programs in scrollback (zsh prompt themes, claude/codex TUIs)
+/// emit device-attribute / status requests — `ESC [ c` (DA1/DA2/DA3),
+/// `ESC [ 6 n` (cursor position), `ESC [ 5 n` (DSR), `ESC Z`. When `pty_replay`
+/// writes the raw ring buffer back, xterm parses these *stale* requests and
+/// dutifully answers (e.g. `ESC [ ? 1 ; 2 c`) via `onData`, which we forward
+/// straight into the live shell — the `2c1;` garbage / flicker loop.
+///
+/// We only strip on replay. Live output keeps every query intact so
+/// interactive programs still get their answers in real time.
+///
+/// SGR colours, cursor movement, clears, etc. are preserved: only CSI
+/// sequences whose final byte is `c` or `n`, and the 2-byte `ESC Z`, are
+/// dropped. Those finals are exclusively reply-eliciting in ECMA-48/xterm.
+fn strip_terminal_queries(bytes: &[u8]) -> Vec<u8> {
+    const ESC: u8 = 0x1b;
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b != ESC {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        match bytes.get(i + 1) {
+            // CSI: ESC '[' params/intermediates final(0x40..=0x7E)
+            Some(b'[') => {
+                let mut j = i + 2;
+                while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
+                    j += 1;
+                }
+                match bytes.get(j) {
+                    Some(&final_byte) => {
+                        if final_byte == b'c' || final_byte == b'n' {
+                            // Drop the whole query sequence.
+                            i = j + 1;
+                        } else {
+                            out.extend_from_slice(&bytes[i..=j]);
+                            i = j + 1;
+                        }
+                    }
+                    // Truncated CSI at the buffer head/tail — emit verbatim.
+                    None => {
+                        out.extend_from_slice(&bytes[i..]);
+                        i = bytes.len();
+                    }
+                }
+            }
+            // ESC Z — obsolete "identify terminal" (DA) request.
+            Some(b'Z') => {
+                i += 2;
+            }
+            // Some other ESC sequence (or trailing lone ESC) — keep as-is.
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn short_path(p: &PathBuf) -> String {
@@ -542,6 +608,34 @@ impl CommandKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_removes_device_attribute_and_status_queries() {
+        // DA1 request, DA2 request, DSR, CPR request, ESC Z.
+        let input = b"a\x1b[c b\x1b[>c c\x1b[5n d\x1b[6n e\x1bZ f";
+        assert_eq!(strip_terminal_queries(input), b"a b c d e f");
+    }
+
+    #[test]
+    fn strip_preserves_colours_cursor_moves_and_clears() {
+        // SGR red, cursor home, clear screen, reset — none elicit a reply.
+        let input = b"\x1b[31mred\x1b[0m\x1b[2J\x1b[H\x1b[1;1Hdone";
+        assert_eq!(strip_terminal_queries(input), input.to_vec());
+    }
+
+    #[test]
+    fn strip_drops_da_response_left_in_scrollback() {
+        // The reply form itself ends in 'c' too — harmless to drop, and it
+        // avoids showing stray "?1;2c" if it ever lands in the buffer.
+        assert_eq!(strip_terminal_queries(b"x\x1b[?1;2cy"), b"xy");
+    }
+
+    #[test]
+    fn strip_keeps_truncated_trailing_csi() {
+        // Ring buffer may begin/end mid-sequence; don't corrupt the tail.
+        let input = b"hello\x1b[3";
+        assert_eq!(strip_terminal_queries(input), input.to_vec());
+    }
 
     #[test]
     fn classifies_common_terminal_commands() {

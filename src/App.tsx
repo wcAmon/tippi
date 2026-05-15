@@ -18,18 +18,20 @@ import { useStore } from "./store";
 import { captureTerminal, getTerminalEl } from "./terminalRegistry";
 
 export default function App() {
-  const {
-    setMlx,
-    setMlxProgress,
-    setCapabilities,
-    setChatTurns,
-    appendChatTurn,
-    applyChatDelta,
-    setFileRoot,
-    setWorkspaceBootstrapped,
-    toggleTippi,
-    theme,
-  } = useStore();
+  // Select per-field, not the whole store. A bare useStore() subscribes App to
+  // every state change — including applyChatDelta on every streaming token —
+  // which would re-render the entire tree (and the terminal) tens of times a
+  // second. Zustand action identities are stable, so these never re-render.
+  const setMlx = useStore((s) => s.setMlx);
+  const setMlxProgress = useStore((s) => s.setMlxProgress);
+  const setCapabilities = useStore((s) => s.setCapabilities);
+  const setChatTurns = useStore((s) => s.setChatTurns);
+  const appendChatTurn = useStore((s) => s.appendChatTurn);
+  const applyChatDelta = useStore((s) => s.applyChatDelta);
+  const setFileRoot = useStore((s) => s.setFileRoot);
+  const setWorkspaceBootstrapped = useStore((s) => s.setWorkspaceBootstrapped);
+  const toggleTippi = useStore((s) => s.toggleTippi);
+  const theme = useStore((s) => s.theme);
 
   // Apply current theme to root element on mount + whenever it changes.
   useEffect(() => {
@@ -38,10 +40,19 @@ export default function App() {
 
   // Bootstrap: MLX status, capabilities, chat history, then wire live events.
   useEffect(() => {
-    let chatUnsub: (() => void) | undefined;
-    let chatDeltaUnsub: (() => void) | undefined;
-    let mlxUnsub: (() => void) | undefined;
-    let mlxLogUnsub: (() => void) | undefined;
+    // StrictMode (and any effect re-run) mounts → unmounts → remounts. The
+    // listeners below are awaited, so a naive `unsub?.()` cleanup runs while
+    // unsub is still undefined — leaking the first subscription and stacking a
+    // second one (every chat-delta then applied twice → doubled text). Track a
+    // cancelled flag and a live list so a listener that resolves *after*
+    // cleanup unsubscribes itself immediately.
+    let cancelled = false;
+    const unsubs: Array<() => void> = [];
+    const track = async (p: Promise<() => void>) => {
+      const u = await p;
+      if (cancelled) u();
+      else unsubs.push(u);
+    };
     (async () => {
       try {
         const [startupWorkspace, status, caps, history] = await Promise.all([
@@ -61,21 +72,21 @@ export default function App() {
         console.warn("bootstrap failed", e);
         setWorkspaceBootstrapped(true);
       }
-      chatUnsub = await onChatTurn((turn) => appendChatTurn(turn));
-      chatDeltaUnsub = await onChatDelta((e) =>
-        applyChatDelta(e.turn_id, e.delta, e.content),
+      await track(onChatTurn((turn) => appendChatTurn(turn)));
+      await track(
+        onChatDelta((e) => applyChatDelta(e.turn_id, e.delta, e.content)),
       );
-      mlxUnsub = await onMlxStatus((s) => setMlx(s));
-      mlxLogUnsub = await onMlxLog((line) => {
-        const trimmed = line.trim();
-        if (trimmed) setMlxProgress(trimmed);
-      });
+      await track(onMlxStatus((s) => setMlx(s)));
+      await track(
+        onMlxLog((line) => {
+          const trimmed = line.trim();
+          if (trimmed) setMlxProgress(trimmed);
+        }),
+      );
     })();
     return () => {
-      chatUnsub?.();
-      chatDeltaUnsub?.();
-      mlxUnsub?.();
-      mlxLogUnsub?.();
+      cancelled = true;
+      unsubs.forEach((u) => u());
     };
   }, [
     setMlx,
@@ -91,9 +102,11 @@ export default function App() {
   // Screenshot tool plumbing: Rust emits a request, we composite the xterm
   // canvases and ship the PNG back as a data URL. Whole round-trip is in RAM.
   useEffect(() => {
+    // Same await-vs-cleanup race as the bootstrap effect: guard with a flag.
+    let cancelled = false;
     let unsub: (() => void) | undefined;
     (async () => {
-      unsub = await onScreenshotRequest(async ({ request_id, session_id }) => {
+      const u = await onScreenshotRequest(async ({ request_id, session_id }) => {
         try {
           const el = getTerminalEl(session_id);
           if (!el) {
@@ -106,8 +119,11 @@ export default function App() {
           await chatApi.screenshotResponse(request_id, null, e instanceof Error ? e.message : String(e));
         }
       });
+      if (cancelled) u();
+      else unsub = u;
     })();
     return () => {
+      cancelled = true;
       unsub?.();
     };
   }, []);

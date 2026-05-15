@@ -42,6 +42,14 @@ export function TerminalView({ sessionId, active, onExit }: Props) {
   const fitRef = useRef<FitAddon | null>(null);
   const theme = useStore((s) => s.theme);
 
+  // The heavy effect below builds an xterm + PTY subscription and must only
+  // rebuild when the *session identity* changes. onExit is a per-render
+  // callback from the parent; reading it through a ref keeps it out of the
+  // effect deps so a parent re-render (e.g. chat streaming) can't tear the
+  // terminal down and recreate it mid-stream.
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
@@ -89,7 +97,7 @@ export function TerminalView({ sessionId, active, onExit }: Props) {
       term.writeln(
         `\r\n\x1b[2m[session exited${e.exit_code != null ? `: ${e.exit_code}` : ""}]\x1b[0m`,
       );
-      onExit?.(sessionId);
+      onExitRef.current?.(sessionId);
     });
 
     const onData = term.onData((data) => {
@@ -119,7 +127,7 @@ export function TerminalView({ sessionId, active, onExit }: Props) {
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [sessionId, onExit]);
+  }, [sessionId]);
 
   // Re-tint xterm when the user toggles theme.
   useEffect(() => {
