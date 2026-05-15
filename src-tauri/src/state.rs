@@ -1,0 +1,109 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::AppHandle;
+use tokio::sync::{oneshot, Mutex, RwLock};
+
+use crate::chat::ChatState;
+use crate::config::Config;
+use crate::delegate::{detect_all, Capabilities};
+use crate::mlx::MlxServer;
+use crate::pty::PtyManager;
+
+pub type ScreenshotWaiters =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>>;
+
+pub struct AppState {
+    pub config: Arc<RwLock<Config>>,
+    pub pty: Arc<PtyManager>,
+    pub mlx: Arc<MlxServer>,
+    pub chat: Arc<ChatState>,
+    pub capabilities: Arc<RwLock<Capabilities>>,
+    pub http: reqwest::Client,
+    pub data_dir: PathBuf,
+    pub notes_dir: PathBuf,
+    pub checkpoints_dir: PathBuf,
+    /// In-flight screenshot requests: when a screenshot_terminal tool fires we
+    /// emit an event to the frontend, register a oneshot sender here, and await
+    /// the response from a `screenshot_response` Tauri command.
+    pub screenshot_waiters: ScreenshotWaiters,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let data_dir = data_dir();
+        let notes_dir = data_dir.join("notes");
+        let checkpoints_dir = data_dir.join("checkpoints");
+        std::fs::create_dir_all(&notes_dir).ok();
+        std::fs::create_dir_all(&checkpoints_dir).ok();
+
+        let config = Config::load_or_default(&data_dir);
+        let http = reqwest::Client::builder()
+            .user_agent("Tippi/0.1")
+            .build()
+            .expect("reqwest client");
+
+        // Quick CLI sniff so the front door is filled in. Real detection happens
+        // off the critical path in `boot()`.
+        let empty_caps = Capabilities {
+            claude: crate::delegate::CliCapability {
+                name: "claude".into(),
+                command: "claude".into(),
+                installed: false,
+                version: None,
+                how_to_install: "npm install -g @anthropic-ai/claude-code".into(),
+            },
+            codex: crate::delegate::CliCapability {
+                name: "codex".into(),
+                command: "codex".into(),
+                installed: false,
+                version: None,
+                how_to_install: "npm install -g @openai/codex (or see https://github.com/openai/codex)".into(),
+            },
+        };
+
+        Self {
+            config: Arc::new(RwLock::new(config)),
+            pty: Arc::new(PtyManager::new()),
+            mlx: Arc::new(MlxServer::new()),
+            chat: Arc::new(ChatState::new()),
+            capabilities: Arc::new(RwLock::new(empty_caps)),
+            http,
+            data_dir,
+            notes_dir,
+            checkpoints_dir,
+            screenshot_waiters: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn boot(&self, app: AppHandle) {
+        // Wire PTY events to the frontend.
+        self.pty.set_app_handle(app.clone()).await;
+
+        // Detect available delegate CLIs so Tippi knows what backup she has.
+        let caps = detect_all().await;
+        tracing::info!(
+            claude = caps.claude.installed,
+            codex = caps.codex.installed,
+            "delegate CLI detection"
+        );
+        *self.capabilities.write().await = caps;
+
+        // Try to start the MLX server if a model is configured.
+        let cfg = self.config.read().await.clone();
+        if cfg.mlx.auto_start {
+            if let Err(e) = self.mlx.start(&cfg.mlx, app.clone()).await {
+                tracing::warn!(error = ?e, "MLX server failed to start; Tippi chat will be offline");
+            }
+        }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    // ~/Library/Application Support/Tippi on macOS, $XDG_DATA_HOME/Tippi elsewhere.
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("Tippi");
+    std::fs::create_dir_all(&dir).ok();
+    dir
+}

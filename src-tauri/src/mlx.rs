@@ -1,0 +1,234 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+
+use crate::config::MlxConfig;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MlxStatus {
+    Idle,
+    Starting { model: String },
+    Ready { endpoint: String, model: String },
+    Error { message: String },
+    Stopped,
+}
+
+pub struct MlxServer {
+    child: Mutex<Option<Child>>,
+    status: Mutex<MlxStatus>,
+    endpoint: Mutex<Option<String>>,
+}
+
+impl MlxServer {
+    pub fn new() -> Self {
+        Self {
+            child: Mutex::new(None),
+            status: Mutex::new(MlxStatus::Idle),
+            endpoint: Mutex::new(None),
+        }
+    }
+
+    pub async fn status(&self) -> MlxStatus {
+        self.status.lock().await.clone()
+    }
+
+    pub async fn endpoint(&self) -> Option<String> {
+        self.endpoint.lock().await.clone()
+    }
+
+    pub async fn start(self: &Arc<Self>, cfg: &MlxConfig, app: AppHandle) -> anyhow::Result<()> {
+        let endpoint = format!("http://{}:{}", cfg.host, cfg.port);
+        {
+            let mut s = self.status.lock().await;
+            *s = MlxStatus::Starting { model: cfg.model.clone() };
+            let _ = app.emit("mlx-status", &*s);
+        }
+        *self.endpoint.lock().await = Some(endpoint.clone());
+
+        // If something is already serving on the port, treat it as ready.
+        if probe(&endpoint).await {
+            self.set_ready(&app, endpoint.clone(), &cfg.model).await;
+            return Ok(());
+        }
+
+        let mut cmd = build_mlx_command(cfg);
+        cmd.kill_on_drop(true);
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!(
+                    "could not start mlx_lm.server: {e}\n試試看：`uv tool install --python 3.12 mlx-lm`"
+                );
+                tracing::error!(error = ?e, "spawn mlx_lm.server failed");
+                let mut s = self.status.lock().await;
+                *s = MlxStatus::Error { message: msg.clone() };
+                let _ = app.emit("mlx-status", &*s);
+                return Err(anyhow::anyhow!(msg));
+            }
+        };
+
+        // Capture stderr so failures surface in the logs.
+        if let Some(stderr) = child.stderr.take() {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let app_clone = app.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::info!(target: "mlx", "{line}");
+                    let _ = app_clone.emit("mlx-log", line);
+                }
+            });
+        }
+
+        // Probe until the OpenAI-compatible endpoint answers, or we give up.
+        let app_clone = app.clone();
+        let this = self.clone();
+        let endpoint_clone = endpoint.clone();
+        let model_name = cfg.model.clone();
+        tokio::spawn(async move {
+            for attempt in 0..120 {
+                if probe(&endpoint_clone).await {
+                    this.set_ready(&app_clone, endpoint_clone.clone(), &model_name).await;
+                    return;
+                }
+                if attempt > 5 {
+                    // Check if process died.
+                    let mut guard = this.child.lock().await;
+                    if let Some(child) = guard.as_mut() {
+                        if let Ok(Some(_status)) = child.try_wait() {
+                            let mut s = this.status.lock().await;
+                            *s = MlxStatus::Error {
+                                message: "mlx_lm.server exited; check console logs (is mlx-lm installed? `pip install mlx-lm`)".into(),
+                            };
+                            let _ = app_clone.emit("mlx-status", &*s);
+                            return;
+                        }
+                    }
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+            let mut s = this.status.lock().await;
+            *s = MlxStatus::Error {
+                message: "mlx_lm.server did not become ready within 120s".into(),
+            };
+            let _ = app_clone.emit("mlx-status", &*s);
+        });
+
+        *self.child.lock().await = Some(child);
+        Ok(())
+    }
+
+    async fn set_ready(&self, app: &AppHandle, endpoint: String, model: &str) {
+        let mut s = self.status.lock().await;
+        *s = MlxStatus::Ready {
+            endpoint: endpoint.clone(),
+            model: model.into(),
+        };
+        let _ = app.emit("mlx-status", &*s);
+        tracing::info!(endpoint = %endpoint, "MLX server ready");
+    }
+
+    pub async fn stop(&self) {
+        if let Some(mut child) = self.child.lock().await.take() {
+            let _ = child.kill().await;
+        }
+        let mut s = self.status.lock().await;
+        *s = MlxStatus::Stopped;
+    }
+}
+
+async fn probe(endpoint: &str) -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    matches!(
+        client.get(format!("{endpoint}/v1/models")).send().await,
+        Ok(r) if r.status().is_success()
+    )
+}
+
+/// GUI apps launched from Finder don't inherit interactive shell PATH, so they
+/// can't see uv-installed binaries under `~/.local/bin`. Augment PATH before
+/// spawning so the MLX binary is reachable in both `tauri dev` and bundled .app.
+fn enriched_path() -> String {
+    let mut entries: Vec<String> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        entries.push(home.join(".local/bin").to_string_lossy().to_string());
+        entries.push(home.join(".cargo/bin").to_string_lossy().to_string());
+    }
+    entries.push("/opt/homebrew/bin".to_string());
+    entries.push("/usr/local/bin".to_string());
+    entries.push("/usr/bin".to_string());
+    entries.push("/bin".to_string());
+    if let Ok(existing) = std::env::var("PATH") {
+        entries.push(existing);
+    }
+    entries.join(":")
+}
+
+/// Try to locate `mlx_lm.server` on PATH (after enrichment) and return its
+/// absolute path if found. Avoids relying on the spawned process's PATH lookup.
+fn locate_binary(name: &str) -> Option<std::path::PathBuf> {
+    for dir in enriched_path().split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let candidate = std::path::Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Decide how to launch the MLX server. We prefer `mlx-vlm` because Gemma 4 is
+/// multimodal — only the VLM server handles vision/audio inputs; `mlx-lm` ships
+/// only the text path. The VLM server is OpenAI-compatible so existing text
+/// clients work transparently.
+///
+/// Resolution order:
+///   1. User explicitly configured `mlx.python` → use `python -m mlx_vlm.server`
+///   2. `mlx_vlm.server` binary on PATH → call directly (after `uv tool install mlx-vlm`)
+///   3. `mlx_lm.server` binary on PATH → fallback for users who only need text
+///   4. `python3 -m mlx_vlm.server` as a last resort
+fn build_mlx_command(cfg: &MlxConfig) -> Command {
+    let mut cmd = match cfg.python.as_deref() {
+        Some(py) => {
+            let mut c = Command::new(py);
+            c.arg("-m").arg("mlx_vlm.server");
+            c
+        }
+        None => {
+            if let Some(path) = locate_binary("mlx_vlm.server") {
+                Command::new(path)
+            } else if let Some(path) = locate_binary("mlx_lm.server") {
+                tracing::warn!(
+                    "mlx_vlm.server not found; falling back to mlx_lm.server (text-only)"
+                );
+                Command::new(path)
+            } else {
+                let mut c = Command::new("python3");
+                c.arg("-m").arg("mlx_vlm.server");
+                c
+            }
+        }
+    };
+    cmd.arg("--model").arg(&cfg.model);
+    cmd.arg("--host").arg(&cfg.host);
+    cmd.arg("--port").arg(cfg.port.to_string());
+    for a in &cfg.extra_args {
+        cmd.arg(a);
+    }
+    cmd.env("PATH", enriched_path());
+    cmd
+}

@@ -1,0 +1,171 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ===== Themes via CSS variables ===== */
+
+/* Warm light — default. Soft cream paper, deep cocoa ink. */
+:root,
+[data-theme="warm-light"] {
+  --bg:            #fbf6ee;
+  --bg-panel:      #f3ecdf;
+  --bg-elevated:   #ebe2cf;
+  --line:          #d8cab0;
+  --ink:           #3a2f24;
+  --ink-muted:     #6a5a47;
+  --ink-dim:       #a08b73;
+  --tippi-pink:    #d96aa7;
+  --tippi-rose:    #b94a8b;
+  --tippi-mint:    #4a9883;
+  --tippi-peach:   #c08660;
+
+  --terminal-bg:        #faf3e7;
+  --terminal-fg:        #3a2f24;
+  --terminal-cursor:    #b94a8b;
+  --terminal-selection: rgba(217, 106, 167, 0.22);
+}
+
+/* Dark — original. Calm near-black panel, soft pink accent. */
+[data-theme="dark"] {
+  --bg:            #0f1014;
+  --bg-panel:      #16181d;
+  --bg-elevated:   #1c1f26;
+  --line:          #2a2d36;
+  --ink:           #e8e9ed;
+  --ink-muted:     #8a8d96;
+  --ink-dim:       #5a5e68;
+  --tippi-pink:    #ffafd2;
+  --tippi-rose:    #ff7eb6;
+  --tippi-mint:    #8be9d4;
+  --tippi-peach:   #ffd1a9;
+
+  --terminal-bg:        #0f1014;
+  --terminal-fg:        #e8e9ed;
+  --terminal-cursor:    #ffafd2;
+  --terminal-selection: rgba(255, 175, 210, 0.25);
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: 16px;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-feature-settings: "ss01", "cv11";
+  -webkit-font-smoothing: antialiased;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+::selection {
+  background: var(--terminal-selection);
+}
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ink-dim); }
+
+.xterm,
+.xterm-viewport,
+.xterm-screen {
+  background: var(--terminal-bg) !important;
+}
+
+/* ===== Animations ===== */
+
+@keyframes tippi-breath {
+  0%, 100% { opacity: 0.85; transform: translateY(0); }
+  50%      { opacity: 1;    transform: translateY(-0.5px); }
+}
+.tippi-breath { animation: tippi-breath 3s ease-in-out infinite; }
+
+/* ===== Markdown body (theme-aware, replaces Tailwind prose for safety) ===== */
+
+.markdown {
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.markdown p { margin: 6px 0; }
+.markdown a { color: var(--tippi-rose); text-decoration: underline; }
+.markdown ul, .markdown ol { margin: 6px 0; padding-left: 22px; }
+.markdown ul { list-style: disc; }
+.markdown ol { list-style: decimal; }
+.markdown li { margin: 2px 0; }
+.markdown strong { font-weight: 600; }
+.markdown em { font-style: italic; }
+.markdown h1, .markdown h2, .markdown h3 {
+  font-weight: 600;
+  margin: 12px 0 4px;
+  color: var(--ink);
+}
+.markdown h1 { font-size: 1.25em; }
+.markdown h2 { font-size: 1.15em; }
+.markdown h3 { font-size: 1.05em; }
+.markdown code {
+  background: var(--bg);
+  color: var(--ink);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.9em;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  border: 1px solid var(--line);
+}
+.markdown pre {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.markdown pre code {
+  background: transparent;
+  padding: 0;
+  border: none;
+  font-size: 14px;
+}
+.markdown blockquote {
+  border-left: 3px solid var(--tippi-pink);
+  padding-left: 10px;
+  margin: 8px 0;
+  color: var(--ink-muted);
+}
+
+/* ===== Resize handles ===== */
+
+.resize-handle-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+  transition: background-color 120ms;
+  z-index: 5;
+}
+.resize-handle-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -2px;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms;
+  z-index: 5;
+}
+.resize-handle-row:hover,
+.resize-handle-row.dragging,
+.resize-handle-col:hover,
+.resize-handle-col.dragging {
+  background: var(--tippi-pink);
+  opacity: 0.6;
+}

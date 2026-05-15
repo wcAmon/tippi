@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# Secrets / local env — 千萬別 commit
+.env
+.env.*
+!.env.example
+
+# Rust build artifacts (src-tauri/target 可達數 GB)
+src-tauri/target/
+
+# Tauri auto-generated schemas
+src-tauri/gen/schemas/
+
+# Tippi 本機資料
+.tippi/
+tippi.toml.local
+
+# 編輯器
+.idea/
+.vscode/
+*.swp
