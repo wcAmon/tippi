@@ -1,8 +1,55 @@
+use std::ffi::OsString;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::time::timeout;
+
+/// macOS GUI apps launched from Finder/Dock do NOT inherit the login shell's
+/// PATH (~/.zshrc is never sourced), so globally-installed `claude`/`codex`
+/// (npm -g, pnpm, homebrew, …) are invisible to a bare `Command::new("claude")`
+/// even though they run fine in a normal terminal.
+///
+/// Build a PATH = process PATH ∪ the well-known install locations that exist.
+/// Deterministic and hang-free (unlike probing an interactive login shell).
+fn augmented_path() -> OsString {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Ok(p) = std::env::var("PATH") {
+        dirs.extend(p.split(':').map(str::to_string));
+    }
+    let mut add = |d: String| {
+        if !d.is_empty() && !dirs.contains(&d) && Path::new(&d).is_dir() {
+            dirs.push(d);
+        }
+    };
+    // Homebrew (Apple Silicon + Intel), system, common user bins.
+    for d in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ] {
+        add(d.to_string());
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        for rel in [
+            ".local/bin",
+            ".npm-global/bin",
+            ".cargo/bin",
+            ".volta/bin",
+            ".bun/bin",
+            ".deno/bin",
+            "Library/pnpm",          // pnpm global bin on macOS
+            ".local/share/pnpm",     // pnpm global bin (XDG)
+            ".local/state/fnm_multishells", // fnm (best-effort parent)
+            "n/bin",                 // n version manager
+        ] {
+            add(format!("{home}/{rel}"));
+        }
+    }
+    OsString::from(dirs.join(":"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CliCapability {
@@ -46,6 +93,7 @@ async fn probe(
 ) -> CliCapability {
     let mut command = Command::new(cmd);
     command.args(version_args);
+    command.env("PATH", augmented_path());
     let result = timeout(Duration::from_secs(4), command.output()).await;
     match result {
         Ok(Ok(out)) if out.status.success() => {
@@ -95,6 +143,7 @@ pub async fn ask_codex(prompt: &str, timeout_secs: u64) -> Result<String, String
 async fn run_cli(cmd: &str, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut command = Command::new(cmd);
     command.args(args);
+    command.env("PATH", augmented_path());
     let fut = command.output();
     let out = timeout(Duration::from_secs(timeout_secs), fut)
         .await
