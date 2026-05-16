@@ -7,7 +7,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
-use crate::config::MlxConfig;
+use crate::config::{MlxBackend, MlxConfig};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -191,6 +191,43 @@ fn locate_binary(name: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Dispatch to the right inference server based on the configured model.
+fn build_mlx_command(cfg: &MlxConfig) -> Command {
+    match cfg.backend() {
+        MlxBackend::Llama => build_llama_command(cfg),
+        MlxBackend::Mlx => build_mlx_native_command(cfg),
+    }
+}
+
+/// Args passed to `llama-server` (after the program name). Pure + testable.
+/// Mirrors the proven settings from start_gemma_26b_q3_gguf_server.sh.
+fn llama_args(cfg: &MlxConfig) -> Vec<String> {
+    let mut a = vec![
+        "--model".into(), cfg.model.clone(),
+        "--host".into(), cfg.host.clone(),
+        "--port".into(), cfg.port.to_string(),
+        "--jinja".into(),
+        "--gpu-layers".into(), "999".into(),
+        "--ctx-size".into(), "16384".into(),
+        "--cache-type-k".into(), "q4_0".into(),
+        "--cache-type-v".into(), "q4_0".into(),
+    ];
+    a.extend(cfg.extra_args.iter().cloned());
+    a
+}
+
+fn build_llama_command(cfg: &MlxConfig) -> Command {
+    let mut cmd = match locate_binary("llama-server") {
+        Some(path) => Command::new(path),
+        None => Command::new("llama-server"),
+    };
+    for arg in llama_args(cfg) {
+        cmd.arg(arg);
+    }
+    cmd.env("PATH", enriched_path());
+    cmd
+}
+
 /// Decide how to launch the MLX server. We prefer `mlx-vlm` because Gemma 4 is
 /// multimodal — only the VLM server handles vision/audio inputs; `mlx-lm` ships
 /// only the text path. The VLM server is OpenAI-compatible so existing text
@@ -201,7 +238,7 @@ fn locate_binary(name: &str) -> Option<std::path::PathBuf> {
 ///   2. `mlx_vlm.server` binary on PATH → call directly (after `uv tool install mlx-vlm`)
 ///   3. `mlx_lm.server` binary on PATH → fallback for users who only need text
 ///   4. `python3 -m mlx_vlm.server` as a last resort
-fn build_mlx_command(cfg: &MlxConfig) -> Command {
+fn build_mlx_native_command(cfg: &MlxConfig) -> Command {
     let mut cmd = match cfg.python.as_deref() {
         Some(py) => {
             let mut c = Command::new(py);
@@ -231,4 +268,37 @@ fn build_mlx_command(cfg: &MlxConfig) -> Command {
     }
     cmd.env("PATH", enriched_path());
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn llama_args_includes_model_host_port_and_tuning() {
+        let mut cfg = Config::default().mlx;
+        cfg.model = "/tmp/x.gguf".into();
+        cfg.host = "127.0.0.1".into();
+        cfg.port = 18080;
+        let args = llama_args(&cfg);
+        let joined = args.join(" ");
+        assert!(joined.contains("--model /tmp/x.gguf"), "got: {joined}");
+        assert!(joined.contains("--host 127.0.0.1"), "got: {joined}");
+        assert!(joined.contains("--port 18080"), "got: {joined}");
+        assert!(joined.contains("--jinja"), "got: {joined}");
+        assert!(joined.contains("--gpu-layers 999"), "got: {joined}");
+        assert!(joined.contains("--ctx-size 16384"), "got: {joined}");
+        assert!(joined.contains("--cache-type-k q4_0"), "got: {joined}");
+        assert!(joined.contains("--cache-type-v q4_0"), "got: {joined}");
+    }
+
+    #[test]
+    fn llama_args_appends_extra_args() {
+        let mut cfg = Config::default().mlx;
+        cfg.model = "/tmp/x.gguf".into();
+        cfg.extra_args = vec!["--threads".into(), "8".into()];
+        let args = llama_args(&cfg);
+        assert!(args.join(" ").contains("--threads 8"));
+    }
 }
