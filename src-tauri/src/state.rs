@@ -9,6 +9,7 @@ use crate::chat::ChatState;
 use crate::config::Config;
 use crate::delegate::{detect_all, Capabilities};
 use crate::mlx::MlxServer;
+use crate::events::{EventSink, NoopSink};
 use crate::pty::PtyManager;
 
 pub type ScreenshotWaiters =
@@ -28,6 +29,10 @@ pub struct AppState {
     /// emit an event to the frontend, register a oneshot sender here, and await
     /// the response from a `screenshot_response` Tauri command.
     pub screenshot_waiters: ScreenshotWaiters,
+    /// Event egress. Defaults to a no-op sink until `boot` injects the real
+    /// one (TauriSink for desktop, WsSink for headless). Lazy-injected like
+    /// `capabilities`, since the desktop sink needs the AppHandle from setup.
+    pub events: RwLock<Arc<dyn EventSink>>,
 }
 
 impl AppState {
@@ -74,7 +79,16 @@ impl AppState {
             notes_dir,
             checkpoints_dir,
             screenshot_waiters: Arc::new(Mutex::new(HashMap::new())),
+            events: RwLock::new(Arc::new(NoopSink)),
         }
+    }
+
+    pub async fn events(&self) -> Arc<dyn EventSink> {
+        self.events.read().await.clone()
+    }
+
+    pub async fn set_events(&self, sink: Arc<dyn EventSink>) {
+        *self.events.write().await = sink;
     }
 
     pub async fn boot(&self, app: AppHandle) {
@@ -106,4 +120,30 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("Tippi");
     std::fs::create_dir_all(&dir).ok();
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventSink;
+    use serde_json::Value;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct NullSink(Mutex<usize>);
+    impl EventSink for NullSink {
+        fn emit_value(&self, _event: &str, _payload: Value) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+
+    #[tokio::test]
+    async fn events_default_is_noop_then_settable() {
+        let st = AppState::new();
+        crate::events::emit(st.events().await.as_ref(), "x", 1);
+        let sink = Arc::new(NullSink::default());
+        st.set_events(sink.clone()).await;
+        crate::events::emit(st.events().await.as_ref(), "y", 2);
+        assert_eq!(*sink.0.lock().unwrap(), 1);
+    }
 }

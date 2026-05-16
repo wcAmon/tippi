@@ -27,6 +27,13 @@ impl EventSink for TauriSink {
     }
 }
 
+/// Pre-boot / test default: drops events. Keeps `AppState` non-optional.
+pub struct NoopSink;
+
+impl EventSink for NoopSink {
+    fn emit_value(&self, _event: &str, _payload: Value) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
