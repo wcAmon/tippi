@@ -32,6 +32,25 @@ impl EventSink for NoopSink {
     fn emit_value(&self, _event: &str, _payload: Value) {}
 }
 
+/// An event pushed from server to all connected WebSocket clients.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ServerEvent {
+    pub event: String,
+    pub payload: serde_json::Value,
+}
+
+/// Headless-mode sink: broadcasts events to all WebSocket subscribers.
+pub struct WsSink(pub tokio::sync::broadcast::Sender<ServerEvent>);
+
+impl EventSink for WsSink {
+    fn emit_value(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.0.send(ServerEvent {
+            event: event.to_string(),
+            payload,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,6 +64,17 @@ mod tests {
         fn emit_value(&self, event: &str, payload: Value) {
             self.events.lock().unwrap().push((event.to_string(), payload));
         }
+    }
+
+    #[tokio::test]
+    async fn ws_sink_broadcasts_events_to_subscriber() {
+        let (tx, _) = tokio::sync::broadcast::channel::<ServerEvent>(64);
+        let sink = WsSink(tx.clone());
+        let mut rx = tx.subscribe();
+        emit(&sink, "test-event", serde_json::json!({"x": 1}));
+        let got = rx.recv().await.unwrap();
+        assert_eq!(got.event, "test-event");
+        assert_eq!(got.payload, serde_json::json!({"x": 1}));
     }
 
     #[test]

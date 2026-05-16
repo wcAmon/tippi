@@ -52,6 +52,12 @@ toml = "0.8"
 # Encoding helpers
 base64 = "0.22"
 
+# Web server (headless mode)
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+tower = "0.5"
+mime_guess = "2"
+
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
