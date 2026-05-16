@@ -165,7 +165,7 @@ pub async fn chat_send(
 ) -> Result<ChatTurn, String> {
     let MlxStatus::Ready { endpoint, model } = state.mlx.status().await else {
         return Err(
-            "Tippi 還沒準備好（MLX server 沒在跑）。先檢查 `uv tool install --python 3.12 mlx-vlm`。".into(),
+            "Tippi 還沒準備好（模型 server 沒在跑）。檢查 config.toml 的 mlx.model，以及 llama-server / mlx server 是否能啟動。".into(),
         );
     };
 

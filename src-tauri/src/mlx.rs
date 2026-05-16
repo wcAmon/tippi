@@ -66,7 +66,8 @@ impl MlxServer {
             Ok(c) => c,
             Err(e) => {
                 let msg = format!(
-                    "could not start mlx_lm.server: {e}\n試試看：`uv tool install --python 3.12 mlx-lm`"
+                    "could not start inference server: {e}\n試試看：{}",
+                    install_hint(cfg)
                 );
                 tracing::error!(error = ?e, "spawn mlx_lm.server failed");
                 let mut s = self.status.lock().await;
@@ -107,7 +108,7 @@ impl MlxServer {
                         if let Ok(Some(_status)) = child.try_wait() {
                             let mut s = this.status.lock().await;
                             *s = MlxStatus::Error {
-                                message: "mlx_lm.server exited; check console logs (is mlx-lm installed? `pip install mlx-lm`)".into(),
+                                message: "inference server exited; check console logs (llama-server / mlx server installed?)".into(),
                             };
                             let _ = app_clone.emit("mlx-status", &*s);
                             return;
@@ -189,6 +190,14 @@ fn locate_binary(name: &str) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Backend-appropriate install hint for error messages.
+fn install_hint(cfg: &MlxConfig) -> &'static str {
+    match cfg.backend() {
+        MlxBackend::Llama => "`brew install llama.cpp`",
+        MlxBackend::Mlx => "`uv tool install --python 3.12 mlx-vlm`",
+    }
 }
 
 /// Dispatch to the right inference server based on the configured model.
@@ -300,5 +309,19 @@ mod tests {
         cfg.extra_args = vec!["--threads".into(), "8".into()];
         let args = llama_args(&cfg);
         assert!(args.join(" ").contains("--threads 8"));
+    }
+
+    #[test]
+    fn install_hint_is_backend_aware() {
+        let mut llama = Config::default().mlx;
+        let p = std::env::temp_dir().join("tippi_hint_test.gguf");
+        std::fs::write(&p, b"x").unwrap();
+        llama.model = p.to_str().unwrap().into();
+        let h_llama = install_hint(&llama);
+        std::fs::remove_file(&p).ok();
+        assert!(h_llama.contains("llama.cpp"), "got: {h_llama}");
+
+        let mlx = Config::default().mlx; // default = HF repo id → MLX
+        assert!(install_hint(&mlx).contains("mlx-vlm"));
     }
 }
