@@ -107,7 +107,7 @@ impl AppState {
         // Try to start the MLX server if a model is configured.
         let cfg = self.config.read().await.clone();
         if cfg.mlx.auto_start {
-            if let Err(e) = self.mlx.start(&cfg.mlx, app.clone()).await {
+            if let Err(e) = self.mlx.start(&cfg.mlx, self.events().await).await {
                 tracing::warn!(error = ?e, "MLX server failed to start; Tippi chat will be offline");
             }
         }

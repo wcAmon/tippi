@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use crate::events::{emit as emit_event, EventSink};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
@@ -42,18 +42,18 @@ impl MlxServer {
         self.endpoint.lock().await.clone()
     }
 
-    pub async fn start(self: &Arc<Self>, cfg: &MlxConfig, app: AppHandle) -> anyhow::Result<()> {
+    pub async fn start(self: &Arc<Self>, cfg: &MlxConfig, sink: Arc<dyn EventSink>) -> anyhow::Result<()> {
         let endpoint = format!("http://{}:{}", cfg.host, cfg.port);
         {
             let mut s = self.status.lock().await;
             *s = MlxStatus::Starting { model: cfg.model.clone() };
-            let _ = app.emit("mlx-status", &*s);
+            emit_event(sink.as_ref(), "mlx-status", &*s);
         }
         *self.endpoint.lock().await = Some(endpoint.clone());
 
         // If something is already serving on the port, treat it as ready.
         if probe(&endpoint).await {
-            self.set_ready(&app, endpoint.clone(), &cfg.model).await;
+            self.set_ready(&sink, endpoint.clone(), &cfg.model).await;
             return Ok(());
         }
 
@@ -72,7 +72,7 @@ impl MlxServer {
                 tracing::error!(error = ?e, "spawn mlx_lm.server failed");
                 let mut s = self.status.lock().await;
                 *s = MlxStatus::Error { message: msg.clone() };
-                let _ = app.emit("mlx-status", &*s);
+                emit_event(sink.as_ref(), "mlx-status", &*s);
                 return Err(anyhow::anyhow!(msg));
             }
         };
@@ -80,25 +80,25 @@ impl MlxServer {
         // Capture stderr so failures surface in the logs.
         if let Some(stderr) = child.stderr.take() {
             use tokio::io::{AsyncBufReadExt, BufReader};
-            let app_clone = app.clone();
+            let sink_clone = sink.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     tracing::info!(target: "mlx", "{line}");
-                    let _ = app_clone.emit("mlx-log", line);
+                    emit_event(sink_clone.as_ref(), "mlx-log", line);
                 }
             });
         }
 
         // Probe until the OpenAI-compatible endpoint answers, or we give up.
-        let app_clone = app.clone();
+        let sink_clone = sink.clone();
         let this = self.clone();
         let endpoint_clone = endpoint.clone();
         let model_name = cfg.model.clone();
         tokio::spawn(async move {
             for attempt in 0..120 {
                 if probe(&endpoint_clone).await {
-                    this.set_ready(&app_clone, endpoint_clone.clone(), &model_name).await;
+                    this.set_ready(&sink_clone, endpoint_clone.clone(), &model_name).await;
                     return;
                 }
                 if attempt > 5 {
@@ -110,7 +110,7 @@ impl MlxServer {
                             *s = MlxStatus::Error {
                                 message: "inference server exited; check console logs (llama-server / mlx server installed?)".into(),
                             };
-                            let _ = app_clone.emit("mlx-status", &*s);
+                            emit_event(sink_clone.as_ref(), "mlx-status", &*s);
                             return;
                         }
                     }
@@ -121,20 +121,20 @@ impl MlxServer {
             *s = MlxStatus::Error {
                 message: "mlx_lm.server did not become ready within 120s".into(),
             };
-            let _ = app_clone.emit("mlx-status", &*s);
+            emit_event(sink_clone.as_ref(), "mlx-status", &*s);
         });
 
         *self.child.lock().await = Some(child);
         Ok(())
     }
 
-    async fn set_ready(&self, app: &AppHandle, endpoint: String, model: &str) {
+    async fn set_ready(&self, sink: &Arc<dyn EventSink>, endpoint: String, model: &str) {
         let mut s = self.status.lock().await;
         *s = MlxStatus::Ready {
             endpoint: endpoint.clone(),
             model: model.into(),
         };
-        let _ = app.emit("mlx-status", &*s);
+        emit_event(sink.as_ref(), "mlx-status", &*s);
         tracing::info!(endpoint = %endpoint, "MLX server ready");
     }
 
@@ -323,5 +323,19 @@ mod tests {
 
         let mlx = Config::default().mlx; // default = HF repo id → MLX
         assert!(install_hint(&mlx).contains("mlx-vlm"));
+    }
+
+    #[tokio::test]
+    async fn start_with_sink_does_not_panic_when_binary_missing() {
+        use crate::events::EventSink;
+        use serde_json::Value;
+        struct S;
+        impl EventSink for S { fn emit_value(&self, _e: &str, _p: Value) {} }
+        let mut cfg = Config::default().mlx;
+        cfg.model = "/definitely/not/here/model.gguf".into();
+        cfg.port = 0;
+        let server = std::sync::Arc::new(MlxServer::new());
+        let sink: std::sync::Arc<dyn EventSink> = std::sync::Arc::new(S);
+        let _ = server.start(&cfg, sink).await;
     }
 }
