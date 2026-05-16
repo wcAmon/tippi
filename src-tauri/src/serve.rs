@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -41,12 +42,14 @@ pub async fn serve_main(port: u16) {
     axum::serve(listener, app).await.unwrap();
 }
 
-pub fn router(state: Arc<AppState>, _tx: broadcast::Sender<ServerEvent>) -> Router {
+pub fn router(state: Arc<AppState>, tx: broadcast::Sender<ServerEvent>) -> Router {
     let spa_dir = spa_path();
 
     Router::new()
         .route("/api/cmd/{name}", axum::routing::post(cmd_handler))
+        .route("/api/ws", get(ws_handler))
         .route("/api/file", get(file_handler))
+        .layer(axum::Extension(tx))
         .with_state(state.clone())
         .fallback_service(ServeDir::new(&spa_dir).append_index_html_on_directories(true))
 }
@@ -314,6 +317,39 @@ async fn dispatch(
     Ok(result)
 }
 
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    axum::Extension(tx): axum::Extension<broadcast::Sender<ServerEvent>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| ws_connection(socket, tx))
+}
+
+async fn ws_connection(mut socket: WebSocket, tx: broadcast::Sender<ServerEvent>) {
+    let mut rx = tx.subscribe();
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                match event {
+                    Ok(ev) => {
+                        let json = serde_json::to_string(&ev).unwrap_or_default();
+                        if socket.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {} // Phase 3: PTY input/resize control frames
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,5 +358,43 @@ mod tests {
     fn spa_path_returns_dist_relative_to_cwd() {
         let p = spa_path();
         assert!(p.ends_with("dist"), "got: {}", p.display());
+    }
+
+    #[tokio::test]
+    async fn ws_endpoint_upgrades() {
+        // Spin up a real TCP listener so hyper can handle the HTTP/1.1 upgrade
+        // handshake and axum's WebSocketUpgrade extractor returns 101.
+        let (tx, _rx) = broadcast::channel::<ServerEvent>(16);
+        let state = Arc::new(AppState::new());
+        let app = router(state, tx);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // Connect via raw TCP and send a minimal HTTP/1.1 WebSocket upgrade request.
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "GET /api/ws HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             \r\n"
+        );
+        tokio::io::AsyncWriteExt::write_all(&mut stream, request.as_bytes())
+            .await
+            .unwrap();
+
+        // Read the response status line.
+        let mut buf = [0u8; 256];
+        let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await.unwrap();
+        let response = std::str::from_utf8(&buf[..n]).unwrap_or("");
+        assert!(
+            response.starts_with("HTTP/1.1 101"),
+            "expected 101 Switching Protocols, got: {response:?}"
+        );
     }
 }
