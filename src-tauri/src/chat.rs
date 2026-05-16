@@ -133,6 +133,8 @@ struct OAIStreamChoice {
 struct OAIStreamDelta {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -192,6 +194,7 @@ pub async fn chat_send(
 
     let mut tool_uses: Vec<ToolUse> = Vec::new();
     let mut final_text = String::new();
+    let mut last_reasoning = String::new();
     let mut error: Option<String> = None;
     let assistant_id = uuid::Uuid::new_v4().to_string();
     let mut stream_started = false;
@@ -205,6 +208,7 @@ pub async fn chat_send(
             &model,
             &messages,
             cfg.tippi.temperature,
+            cfg.tippi.max_tokens,
             |delta| {
                 if suppress_stream {
                     return;
@@ -244,7 +248,8 @@ pub async fn chat_send(
         )
         .await;
         match stream_result {
-            Ok(text) => {
+            Ok(out) => {
+                let LlmOut { content: text, reasoning } = out;
                 if let Some((tc, surrounding)) = extract_tool_call(&text) {
                     if stream_started {
                         let notice = "（Tippi 正在用工具看看…）";
@@ -303,6 +308,7 @@ pub async fn chat_send(
                     continue;
                 }
                 final_text = text.trim().to_string();
+                last_reasoning = reasoning;
                 break;
             }
             Err(e) => {
@@ -319,7 +325,12 @@ pub async fn chat_send(
     }
 
     if final_text.is_empty() && error.is_none() {
-        final_text = "（Tippi 想了一下還是不確定要怎麼回答…可以再說一次嗎？）".into();
+        let r = last_reasoning.trim();
+        if !r.is_empty() {
+            final_text = r.to_string();
+        } else {
+            final_text = "（Tippi 想了一下還是不確定要怎麼回答…可以再說一次嗎？）".into();
+        }
     }
 
     let assistant_turn = ChatTurn {
@@ -461,19 +472,25 @@ fn build_messages(
     out
 }
 
+struct LlmOut {
+    content: String,
+    reasoning: String,
+}
+
 async fn call_llm_stream(
     http: &reqwest::Client,
     endpoint: &str,
     model: &str,
     messages: &[OAIMessage],
     temperature: f32,
+    max_tokens: u32,
     mut on_delta: impl FnMut(&str),
-) -> anyhow::Result<String> {
+) -> anyhow::Result<LlmOut> {
     let body = OAIRequest {
         model,
         messages,
         temperature,
-        max_tokens: 2048,
+        max_tokens,
         stream: true,
     };
     let resp = http
@@ -484,29 +501,51 @@ async fn call_llm_stream(
         .error_for_status()?;
     let mut stream = resp.bytes_stream();
     let mut pending = String::new();
-    let mut out = String::new();
+    let mut content_out = String::new();
+    let mut reasoning_out = String::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         pending.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(idx) = pending.find('\n') {
             let line = pending[..idx].trim_end_matches('\r').to_string();
             pending = pending[idx + 1..].to_string();
-            if let Some(delta) = parse_stream_line(&line)? {
-                on_delta(&delta);
-                out.push_str(&delta);
+            if let Some(piece) = parse_stream_line(&line)? {
+                if let Some(c) = piece.content.as_deref() {
+                    on_delta(c);
+                    content_out.push_str(c);
+                }
+                if let Some(r) = piece.reasoning.as_deref() {
+                    reasoning_out.push_str(r);
+                }
             }
         }
     }
     if !pending.trim().is_empty() {
-        if let Some(delta) = parse_stream_line(pending.trim_end_matches('\r'))? {
-            on_delta(&delta);
-            out.push_str(&delta);
+        if let Some(piece) = parse_stream_line(pending.trim_end_matches('\r'))? {
+            if let Some(c) = piece.content.as_deref() {
+                on_delta(c);
+                content_out.push_str(c);
+            }
+            if let Some(r) = piece.reasoning.as_deref() {
+                reasoning_out.push_str(r);
+            }
         }
     }
-    Ok(out)
+    Ok(LlmOut {
+        content: content_out,
+        reasoning: reasoning_out,
+    })
 }
 
-fn parse_stream_line(line: &str) -> anyhow::Result<Option<String>> {
+/// One streamed delta: visible answer text and/or hidden reasoning text.
+/// Reasoning models emit `reasoning_content` before/instead of `content`.
+#[derive(Debug, Default, PartialEq)]
+struct StreamDelta {
+    content: Option<String>,
+    reasoning: Option<String>,
+}
+
+fn parse_stream_line(line: &str) -> anyhow::Result<Option<StreamDelta>> {
     let line = line.trim();
     if line.is_empty() || line.starts_with(':') {
         return Ok(None);
@@ -519,11 +558,15 @@ fn parse_stream_line(line: &str) -> anyhow::Result<Option<String>> {
         return Ok(None);
     }
     let chunk: OAIStreamChunk = serde_json::from_str(data)?;
-    Ok(chunk
-        .choices
-        .into_iter()
-        .next()
-        .and_then(|c| c.delta.content))
+    let Some(choice) = chunk.choices.into_iter().next() else {
+        return Ok(None);
+    };
+    let content = choice.delta.content.filter(|s| !s.is_empty());
+    let reasoning = choice.delta.reasoning_content.filter(|s| !s.is_empty());
+    if content.is_none() && reasoning.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(StreamDelta { content, reasoning }))
 }
 
 fn looks_like_pending_tool_call(trimmed_prefix: &str) -> bool {
@@ -917,7 +960,19 @@ mod tests {
     #[test]
     fn parses_openai_stream_content_delta() {
         let line = r#"data: {"choices":[{"delta":{"content":"嗨"}}]}"#;
-        assert_eq!(parse_stream_line(line).unwrap(), Some("嗨".into()));
+        assert_eq!(
+            parse_stream_line(line).unwrap(),
+            Some(StreamDelta { content: Some("嗨".into()), reasoning: None })
+        );
+    }
+
+    #[test]
+    fn parses_openai_stream_reasoning_delta() {
+        let line = r#"data: {"choices":[{"delta":{"reasoning_content":"想一下"}}]}"#;
+        assert_eq!(
+            parse_stream_line(line).unwrap(),
+            Some(StreamDelta { content: None, reasoning: Some("想一下".into()) })
+        );
     }
 
     #[test]
