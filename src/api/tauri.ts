@@ -1,4 +1,4 @@
-import { invoke, listen, convertFileSrc } from "./transport";
+import { invoke, listen, convertFileSrc, wsSend } from "./transport";
 
 export { convertFileSrc };
 
@@ -139,10 +139,20 @@ export const pty = {
   list: () => invoke<SessionSummary[]>("pty_list"),
   open: (args: { cwd?: string; rows?: number; cols?: number; title?: string; command?: string }) =>
     invoke<SessionSummary>("pty_open", { args }),
-  write: (session_id: string, data: string) =>
-    invoke<void>("pty_write", { args: { session_id, data } }),
-  resize: (session_id: string, rows: number, cols: number) =>
-    invoke<void>("pty_resize", { args: { session_id, rows, cols } }),
+  write: (session_id: string, data: string) => {
+    if ("__TAURI_INTERNALS__" in window) {
+      return invoke<void>("pty_write", { args: { session_id, data } });
+    }
+    wsSend({ op: "pty_write", session_id, data });
+    return Promise.resolve();
+  },
+  resize: (session_id: string, rows: number, cols: number) => {
+    if ("__TAURI_INTERNALS__" in window) {
+      return invoke<void>("pty_resize", { args: { session_id, rows, cols } });
+    }
+    wsSend({ op: "pty_resize", session_id, rows, cols });
+    return Promise.resolve();
+  },
   close: (session_id: string) =>
     invoke<void>("pty_close", { args: { session_id } }),
   rename: (session_id: string, title: string) =>

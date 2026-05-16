@@ -97,6 +97,17 @@ export async function listen<T>(
   return webListen(event, fn);
 }
 
+// ─── WS Control Frames (low-latency PTY input) ───────────────────────────
+
+export function wsSend(msg: Record<string, unknown>): void {
+  if (!isTauri) {
+    ensureWs();
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+}
+
 // ─── File URL ─────────────────────────────────────────────────────────────
 
 export function convertFileSrc(path: string): string {
