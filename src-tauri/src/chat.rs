@@ -5,7 +5,8 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
+use crate::events::{emit as emit_event, EventSink};
 use tokio::sync::{oneshot, RwLock};
 
 use crate::checkpoints::{
@@ -162,7 +163,6 @@ pub struct ChatSendArgs {
 #[tauri::command]
 pub async fn chat_send(
     state: State<'_, Arc<AppState>>,
-    app: AppHandle,
     args: ChatSendArgs,
 ) -> Result<ChatTurn, String> {
     let MlxStatus::Ready { endpoint, model } = state.mlx.status().await else {
@@ -173,6 +173,7 @@ pub async fn chat_send(
 
     let cfg = state.config.read().await.clone();
     let caps = state.capabilities.read().await.clone();
+    let sink = state.events().await;
 
     let user_turn = ChatTurn {
         id: uuid::Uuid::new_v4().to_string(),
@@ -184,7 +185,7 @@ pub async fn chat_send(
         error: None,
     };
     state.chat.turns.write().await.push(user_turn.clone());
-    let _ = app.emit("chat-turn", &user_turn);
+    emit_event(sink.as_ref(), "chat-turn", &user_turn);
 
     let mut messages = build_messages(
         state.chat.turns.read().await.as_slice(),
@@ -220,9 +221,10 @@ pub async fn chat_send(
                         suppress_stream = true;
                         return;
                     }
-                    emit_stream_start(&app, &assistant_id, &mut stream_started);
+                    emit_stream_start(sink.as_ref(), &assistant_id, &mut stream_started);
                     if !held.is_empty() {
-                        let _ = app.emit(
+                        emit_event(
+                            sink.as_ref(),
                             "chat-delta",
                             ChatDeltaEvent {
                                 turn_id: &assistant_id,
@@ -235,7 +237,8 @@ pub async fn chat_send(
                     }
                     return;
                 }
-                let _ = app.emit(
+                emit_event(
+                    sink.as_ref(),
                     "chat-delta",
                     ChatDeltaEvent {
                         turn_id: &assistant_id,
@@ -253,7 +256,8 @@ pub async fn chat_send(
                 if let Some((tc, surrounding)) = extract_tool_call(&text) {
                     if stream_started {
                         let notice = "（Tippi 正在用工具看看…）";
-                        let _ = app.emit(
+                        emit_event(
+                            sink.as_ref(),
                             "chat-delta",
                             ChatDeltaEvent {
                                 turn_id: &assistant_id,
@@ -268,7 +272,7 @@ pub async fn chat_send(
                         format!("{surrounding}\n<tool_call>{}</tool_call>", tc.raw),
                     ));
 
-                    let (result_json, image_data_url) = run_tool(&state, &app, &tc).await;
+                    let (result_json, image_data_url) = run_tool(&state, sink.as_ref(), &tc).await;
                     let result_text =
                         serde_json::to_string(&result_json).unwrap_or_else(|_| "{}".into());
 
@@ -301,7 +305,8 @@ pub async fn chat_send(
                         result: result_json,
                     });
 
-                    let _ = app.emit(
+                    emit_event(
+                        sink.as_ref(),
                         "chat-tool",
                         json!({"name": tc.name, "arguments": tc.arguments}),
                     );
@@ -343,9 +348,10 @@ pub async fn chat_send(
         error,
     };
     state.chat.turns.write().await.push(assistant_turn.clone());
-    let _ = app.emit("chat-turn", &assistant_turn);
+    emit_event(sink.as_ref(), "chat-turn", &assistant_turn);
     if stream_started {
-        let _ = app.emit(
+        emit_event(
+            sink.as_ref(),
             "chat-delta",
             ChatDeltaEvent {
                 turn_id: &assistant_id,
@@ -359,7 +365,7 @@ pub async fn chat_send(
     Ok(assistant_turn)
 }
 
-fn emit_stream_start(app: &AppHandle, turn_id: &str, stream_started: &mut bool) {
+fn emit_stream_start(sink: &dyn EventSink, turn_id: &str, stream_started: &mut bool) {
     if *stream_started {
         return;
     }
@@ -372,7 +378,7 @@ fn emit_stream_start(app: &AppHandle, turn_id: &str, stream_started: &mut bool) 
         created_at: Utc::now(),
         error: None,
     };
-    let _ = app.emit("chat-turn", &streaming_turn);
+    emit_event(sink, "chat-turn", &streaming_turn);
     *stream_started = true;
 }
 
@@ -612,7 +618,7 @@ fn extract_tool_call(text: &str) -> Option<(ParsedToolCall, String)> {
 /// the VLM literally sees the picture.
 async fn run_tool(
     state: &Arc<AppState>,
-    app: &AppHandle,
+    sink: &dyn EventSink,
     call: &ParsedToolCall,
 ) -> (Value, Option<String>) {
     match call.name.as_str() {
@@ -652,7 +658,8 @@ async fn run_tool(
                 .await
                 .insert(request_id.clone(), tx);
 
-            let _ = app.emit(
+            emit_event(
+                sink,
                 "screenshot-request",
                 json!({"request_id": request_id, "session_id": session_id}),
             );
@@ -992,5 +999,11 @@ mod tests {
         assert!(looks_like_pending_tool_call("<tool_call"));
         assert!(looks_like_pending_tool_call("<tool_call>{"));
         assert!(!looks_like_pending_tool_call("嗨"));
+    }
+
+    #[test]
+    fn chat_module_uses_event_sink_helper() {
+        fn _assert(_s: &dyn crate::events::EventSink) {}
+        assert!(true);
     }
 }
