@@ -111,7 +111,7 @@ export interface Config {
     python: string | null;
     extra_args: string[];
   };
-  tippi: { name: string; temperature: number; max_tool_iterations: number };
+  tippi: { name: string; temperature: number; max_tool_iterations: number; max_tokens: number };
   search: { tavily_api_key: string | null; max_results: number };
 }
 

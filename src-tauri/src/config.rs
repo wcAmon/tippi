@@ -53,6 +53,14 @@ pub struct TippiConfig {
     pub name: String,
     pub temperature: f32,
     pub max_tool_iterations: u8,
+    /// Upper bound on tokens per LLM turn. Reasoning models spend tokens on
+    /// hidden reasoning before the visible answer, so this must be generous.
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+}
+
+fn default_max_tokens() -> u32 {
+    4096
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +84,7 @@ impl Default for Config {
                 name: "Tippi".into(),
                 temperature: 0.7,
                 max_tool_iterations: 4,
+                max_tokens: default_max_tokens(),
             },
             search: SearchConfig {
                 tavily_api_key: env_value("TAVILY_API_KEY"),
@@ -252,5 +261,33 @@ mod tests {
             cfg.search.tavily_api_key = Some(key);
         }
         assert_eq!(cfg.search.tavily_api_key.as_deref(), Some("tvly-env"));
+    }
+
+    #[test]
+    fn tippi_config_has_default_max_tokens() {
+        let c = Config::default();
+        assert_eq!(c.tippi.max_tokens, 4096);
+    }
+
+    #[test]
+    fn tippi_config_max_tokens_defaults_when_absent_in_toml() {
+        let toml = r#"
+[mlx]
+model = "x"
+port = 18080
+host = "127.0.0.1"
+auto_start = true
+extra_args = []
+
+[tippi]
+name = "Tippi"
+temperature = 0.7
+max_tool_iterations = 4
+
+[search]
+max_results = 5
+"#;
+        let cfg: Config = toml::from_str(toml).expect("parse");
+        assert_eq!(cfg.tippi.max_tokens, 4096);
     }
 }
