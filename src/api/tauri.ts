@@ -1,7 +1,8 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { invoke, listen, convertFileSrc } from "./transport";
 
 export { convertFileSrc };
+
+type UnlistenFn = () => void;
 
 // ===== Types =====
 
@@ -249,31 +250,31 @@ export interface ChatDeltaEvent {
 }
 
 export function onPtyOutput(fn: (e: PtyOutputEvent) => void): Promise<UnlistenFn> {
-  return listen<PtyOutputEvent>("pty-output", (event) => fn(event.payload));
+  return listen<PtyOutputEvent>("pty-output", fn);
 }
 
 export function onPtyClosed(fn: (e: PtyClosedEvent) => void): Promise<UnlistenFn> {
-  return listen<PtyClosedEvent>("pty-closed", (event) => fn(event.payload));
+  return listen<PtyClosedEvent>("pty-closed", fn);
 }
 
 export function onMlxStatus(fn: (status: MlxStatus) => void): Promise<UnlistenFn> {
-  return listen<MlxStatus>("mlx-status", (event) => fn(event.payload));
+  return listen<MlxStatus>("mlx-status", fn);
 }
 
 export function onMlxLog(fn: (line: string) => void): Promise<UnlistenFn> {
-  return listen<string>("mlx-log", (event) => fn(event.payload));
+  return listen<string>("mlx-log", fn);
 }
 
 export function onChatTurn(fn: (turn: ChatTurn) => void): Promise<UnlistenFn> {
-  return listen<ChatTurn>("chat-turn", (event) => fn(event.payload));
+  return listen<ChatTurn>("chat-turn", fn);
 }
 
 export function onChatTool(fn: (e: ChatToolEvent) => void): Promise<UnlistenFn> {
-  return listen<ChatToolEvent>("chat-tool", (event) => fn(event.payload));
+  return listen<ChatToolEvent>("chat-tool", fn);
 }
 
 export function onChatDelta(fn: (e: ChatDeltaEvent) => void): Promise<UnlistenFn> {
-  return listen<ChatDeltaEvent>("chat-delta", (event) => fn(event.payload));
+  return listen<ChatDeltaEvent>("chat-delta", fn);
 }
 
 export interface ScreenshotRequestEvent {
@@ -284,7 +285,5 @@ export interface ScreenshotRequestEvent {
 export function onScreenshotRequest(
   fn: (e: ScreenshotRequestEvent) => void,
 ): Promise<UnlistenFn> {
-  return listen<ScreenshotRequestEvent>("screenshot-request", (event) =>
-    fn(event.payload),
-  );
+  return listen<ScreenshotRequestEvent>("screenshot-request", fn);
 }

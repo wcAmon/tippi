@@ -14,5 +14,12 @@ export default defineConfig({
       ? { protocol: "ws", host, port: 1421 }
       : undefined,
     watch: { ignored: ["**/src-tauri/**"] },
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:1421",
+        changeOrigin: true,
+        ws: true,
+      },
+    },
   },
 });
