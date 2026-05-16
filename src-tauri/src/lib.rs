@@ -11,6 +11,7 @@ mod chat;
 mod checkpoints;
 mod config;
 mod delegate;
+mod events;
 mod files;
 mod mlx;
 mod notes;
