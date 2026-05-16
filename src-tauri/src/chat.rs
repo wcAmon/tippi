@@ -54,7 +54,7 @@ pub struct ChatTurn {
 }
 
 pub struct ChatState {
-    turns: RwLock<Vec<ChatTurn>>,
+    pub turns: RwLock<Vec<ChatTurn>>,
 }
 
 impl ChatState {
@@ -160,9 +160,8 @@ pub struct ChatSendArgs {
     pub images: Vec<String>,
 }
 
-#[tauri::command]
-pub async fn chat_send(
-    state: State<'_, Arc<AppState>>,
+pub async fn chat_send_inner(
+    state: &Arc<AppState>,
     args: ChatSendArgs,
 ) -> Result<ChatTurn, String> {
     let MlxStatus::Ready { endpoint, model } = state.mlx.status().await else {
@@ -272,7 +271,7 @@ pub async fn chat_send(
                         format!("{surrounding}\n<tool_call>{}</tool_call>", tc.raw),
                     ));
 
-                    let (result_json, image_data_url) = run_tool(&state, sink.as_ref(), &tc).await;
+                    let (result_json, image_data_url) = run_tool(state, sink.as_ref(), &tc).await;
                     let result_text =
                         serde_json::to_string(&result_json).unwrap_or_else(|_| "{}".into());
 
@@ -365,6 +364,14 @@ pub async fn chat_send(
     Ok(assistant_turn)
 }
 
+#[tauri::command]
+pub async fn chat_send(
+    state: State<'_, Arc<AppState>>,
+    args: ChatSendArgs,
+) -> Result<ChatTurn, String> {
+    chat_send_inner(&state, args).await
+}
+
 fn emit_stream_start(sink: &dyn EventSink, turn_id: &str, stream_started: &mut bool) {
     if *stream_started {
         return;
@@ -420,9 +427,8 @@ pub struct ScreenshotResponseArgs {
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub async fn screenshot_response(
-    state: State<'_, Arc<AppState>>,
+pub async fn screenshot_response_inner(
+    state: &Arc<AppState>,
     args: ScreenshotResponseArgs,
 ) -> Result<(), String> {
     let mut waiters = state.screenshot_waiters.lock().await;
@@ -435,6 +441,14 @@ pub async fn screenshot_response(
         let _ = tx.send(result);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn screenshot_response(
+    state: State<'_, Arc<AppState>>,
+    args: ScreenshotResponseArgs,
+) -> Result<(), String> {
+    screenshot_response_inner(&state, args).await
 }
 
 // ===== Helpers =====

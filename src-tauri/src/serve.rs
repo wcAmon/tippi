@@ -2,12 +2,15 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::{Query, State as AxState};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State as AxState};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
+use axum::Json;
 use axum::Router;
 use serde::Deserialize;
+use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 
@@ -42,6 +45,7 @@ pub fn router(state: Arc<AppState>, _tx: broadcast::Sender<ServerEvent>) -> Rout
     let spa_dir = spa_path();
 
     Router::new()
+        .route("/api/cmd/{name}", axum::routing::post(cmd_handler))
         .route("/api/file", get(file_handler))
         .with_state(state.clone())
         .fallback_service(ServeDir::new(&spa_dir).append_index_html_on_directories(true))
@@ -85,6 +89,229 @@ async fn file_handler(
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "read error").into_response(),
     }
+}
+
+async fn cmd_handler(
+    Path(name): Path<String>,
+    AxState(state): AxState<Arc<AppState>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let payload: Value = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap_or(Value::Null)
+    };
+    let args = payload.get("args").cloned().unwrap_or(Value::Null);
+
+    match dispatch(&name, &state, &payload, &args).await {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn dispatch(
+    name: &str,
+    state: &Arc<AppState>,
+    payload: &Value,
+    args: &Value,
+) -> Result<Value, String> {
+    macro_rules! de {
+        ($t:ty, $v:expr) => {
+            serde_json::from_value::<$t>($v.clone()).map_err(|e| format!("bad args: {e}"))?
+        };
+    }
+
+    let result: Value = match name {
+        // ── Simple commands ─────────────────────────────────────────────────────
+
+        "chat_history" => {
+            let turns = state.chat.turns.read().await.clone();
+            serde_json::to_value(turns).unwrap_or(json!([]))
+        }
+
+        "chat_clear" => {
+            state.chat.turns.write().await.clear();
+            Value::Null
+        }
+
+        "mlx_status" => {
+            let status = state.mlx.status().await;
+            serde_json::to_value(status).unwrap_or(Value::Null)
+        }
+
+        "capabilities_get" => {
+            let caps = state.capabilities.read().await.clone();
+            serde_json::to_value(caps).unwrap_or(Value::Null)
+        }
+
+        "capabilities_refresh" => {
+            let caps = crate::delegate::detect_all().await;
+            *state.capabilities.write().await = caps.clone();
+            serde_json::to_value(caps).unwrap_or(Value::Null)
+        }
+
+        "config_get" => {
+            let cfg = state.config.read().await.clone();
+            serde_json::to_value(cfg).unwrap_or(Value::Null)
+        }
+
+        "config_set" => {
+            let config: crate::config::Config =
+                serde_json::from_value(
+                    payload.get("config").cloned().unwrap_or(Value::Null),
+                )
+                .map_err(|e| format!("bad config: {e}"))?;
+            let data_dir = state.data_dir.clone();
+            {
+                let mut current = state.config.write().await;
+                *current = config.clone();
+            }
+            let to_save = config;
+            tokio::task::spawn_blocking(move || to_save.save(&data_dir))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Value::Null
+        }
+
+        "pty_list" => {
+            let sessions = state.pty.list().await;
+            serde_json::to_value(sessions).unwrap_or(json!([]))
+        }
+
+        // ── Medium commands ─────────────────────────────────────────────────────
+
+        "chat_send" => {
+            let a = de!(crate::chat::ChatSendArgs, args);
+            let turn = crate::chat::chat_send_inner(state, a).await?;
+            serde_json::to_value(turn).unwrap_or(Value::Null)
+        }
+
+        "screenshot_response" => {
+            let a = de!(crate::chat::ScreenshotResponseArgs, args);
+            crate::chat::screenshot_response_inner(state, a).await?;
+            Value::Null
+        }
+
+        "pty_open" => {
+            let a = de!(crate::pty::PtyOpenArgs, args);
+            let summary = crate::pty::pty_open_inner(state, a).await?;
+            serde_json::to_value(summary).unwrap_or(Value::Null)
+        }
+
+        "pty_write" => {
+            let a = de!(crate::pty::PtyWriteArgs, args);
+            state.pty.write_text(&a.session_id, a.data).await?;
+            Value::Null
+        }
+
+        "pty_resize" => {
+            let a = de!(crate::pty::PtyResizeArgs, args);
+            crate::pty::pty_resize_inner(state, a).await?;
+            Value::Null
+        }
+
+        "pty_close" => {
+            let a = de!(crate::pty::PtyCloseArgs, args);
+            crate::pty::pty_close_inner(state, a).await?;
+            Value::Null
+        }
+
+        "pty_rename" => {
+            let a = de!(crate::pty::PtyRenameArgs, args);
+            crate::pty::pty_rename_inner(state, a).await?;
+            Value::Null
+        }
+
+        "pty_replay" => {
+            let a = de!(crate::pty::PtyReplayArgs, args);
+            let replay = crate::pty::pty_replay_inner(state, a).await?;
+            serde_json::to_value(replay).unwrap_or(Value::Null)
+        }
+
+        "fs_list" => {
+            let a = de!(crate::files::FsListArgs, args);
+            let entries = crate::files::fs_list_inner(a).await?;
+            serde_json::to_value(entries).unwrap_or(json!([]))
+        }
+
+        "fs_read_text" => {
+            let a = de!(crate::files::FsReadArgs, args);
+            let text = crate::files::fs_read_text_inner(a).await?;
+            serde_json::to_value(text).unwrap_or(Value::Null)
+        }
+
+        "fs_write_text" => {
+            let a = de!(crate::files::FsWriteArgs, args);
+            crate::files::fs_write_text_inner(a).await?;
+            Value::Null
+        }
+
+        "fs_home" => {
+            let home = crate::files::fs_home_inner();
+            serde_json::to_value(home).unwrap_or(Value::Null)
+        }
+
+        "shell_run" => {
+            let a = de!(crate::shell::RunShellCommandArgs, args);
+            let result = crate::shell::run_shell_command(a).await?;
+            serde_json::to_value(result).unwrap_or(Value::Null)
+        }
+
+        "notes_list" => {
+            let summaries = crate::notes::notes_list_inner(state).await?;
+            serde_json::to_value(summaries).unwrap_or(json!([]))
+        }
+
+        "notes_read" => {
+            let a = de!(crate::notes::NoteIdArgs, args);
+            let note = crate::notes::notes_read_inner(state, a).await?;
+            serde_json::to_value(note).unwrap_or(Value::Null)
+        }
+
+        "notes_save" => {
+            let a = de!(crate::notes::NoteSaveArgs, args);
+            let note = crate::notes::notes_save_inner(state, a).await?;
+            serde_json::to_value(note).unwrap_or(Value::Null)
+        }
+
+        "notes_delete" => {
+            let a = de!(crate::notes::NoteIdArgs, args);
+            crate::notes::notes_delete_inner(state, a).await?;
+            Value::Null
+        }
+
+        "checkpoint_list" => {
+            let items = crate::checkpoints::checkpoint_list_inner(state).await?;
+            serde_json::to_value(items).unwrap_or(json!([]))
+        }
+
+        "checkpoint_read" => {
+            let a = de!(crate::checkpoints::CheckpointIdArgs, args);
+            let item = crate::checkpoints::checkpoint_read_inner(state, a).await?;
+            serde_json::to_value(item).unwrap_or(Value::Null)
+        }
+
+        "checkpoint_save_from_session" => {
+            let a = de!(crate::checkpoints::CheckpointSaveFromSessionArgs, args);
+            let item = crate::checkpoints::checkpoint_save_from_session_inner(state, a).await?;
+            serde_json::to_value(item).unwrap_or(Value::Null)
+        }
+
+        "checkpoint_delete" => {
+            let a = de!(crate::checkpoints::CheckpointIdArgs, args);
+            crate::checkpoints::checkpoint_delete_inner(state, a).await?;
+            Value::Null
+        }
+
+        "workspace_startup" => {
+            let ws = crate::workspace::workspace_startup_inner().await?;
+            serde_json::to_value(ws).unwrap_or(Value::Null)
+        }
+
+        _ => return Err(format!("unknown command: {name}")),
+    };
+    Ok(result)
 }
 
 #[cfg(test)]

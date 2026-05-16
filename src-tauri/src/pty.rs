@@ -56,8 +56,8 @@ struct PtyClosedEvent<'a> {
 }
 
 pub struct PtyManager {
-    sessions: Mutex<HashMap<String, Arc<PtySession>>>,
-    sink: Mutex<Option<Arc<dyn EventSink>>>,
+    pub sessions: Mutex<HashMap<String, Arc<PtySession>>>,
+    pub sink: Mutex<Option<Arc<dyn EventSink>>>,
 }
 
 impl PtyManager {
@@ -223,9 +223,8 @@ pub async fn pty_list(state: State<'_, Arc<AppState>>) -> Result<Vec<SessionSumm
     Ok(state.pty.list().await)
 }
 
-#[tauri::command]
-pub async fn pty_open(
-    state: State<'_, Arc<AppState>>,
+pub async fn pty_open_inner(
+    state: &Arc<AppState>,
     args: PtyOpenArgs,
 ) -> Result<SessionSummary, String> {
     let rows = args.rows.unwrap_or(30);
@@ -322,6 +321,14 @@ pub async fn pty_open(
     Ok(session.summary())
 }
 
+#[tauri::command]
+pub async fn pty_open(
+    state: State<'_, Arc<AppState>>,
+    args: PtyOpenArgs,
+) -> Result<SessionSummary, String> {
+    pty_open_inner(&state, args).await
+}
+
 fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     session_id: String,
@@ -403,9 +410,8 @@ pub struct PtyResizeArgs {
     pub cols: u16,
 }
 
-#[tauri::command]
-pub async fn pty_resize(
-    state: State<'_, Arc<AppState>>,
+pub async fn pty_resize_inner(
+    state: &Arc<AppState>,
     args: PtyResizeArgs,
 ) -> Result<(), String> {
     let sessions = state.pty.sessions.lock().await;
@@ -430,14 +436,21 @@ pub async fn pty_resize(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn pty_resize(
+    state: State<'_, Arc<AppState>>,
+    args: PtyResizeArgs,
+) -> Result<(), String> {
+    pty_resize_inner(&state, args).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PtyCloseArgs {
     pub session_id: String,
 }
 
-#[tauri::command]
-pub async fn pty_close(
-    state: State<'_, Arc<AppState>>,
+pub async fn pty_close_inner(
+    state: &Arc<AppState>,
     args: PtyCloseArgs,
 ) -> Result<(), String> {
     let mut sessions = state.pty.sessions.lock().await;
@@ -454,15 +467,22 @@ pub async fn pty_close(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn pty_close(
+    state: State<'_, Arc<AppState>>,
+    args: PtyCloseArgs,
+) -> Result<(), String> {
+    pty_close_inner(&state, args).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PtyRenameArgs {
     pub session_id: String,
     pub title: String,
 }
 
-#[tauri::command]
-pub async fn pty_rename(
-    state: State<'_, Arc<AppState>>,
+pub async fn pty_rename_inner(
+    state: &Arc<AppState>,
     args: PtyRenameArgs,
 ) -> Result<(), String> {
     let sessions = state.pty.sessions.lock().await;
@@ -473,6 +493,14 @@ pub async fn pty_rename(
     drop(sessions);
     *session.title.lock().unwrap() = args.title;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn pty_rename(
+    state: State<'_, Arc<AppState>>,
+    args: PtyRenameArgs,
+) -> Result<(), String> {
+    pty_rename_inner(&state, args).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -488,9 +516,8 @@ pub struct PtyReplay {
 
 /// Replay the entire ring buffer to the frontend.
 /// Used when a tab is re-attached (e.g., after the window was hidden).
-#[tauri::command]
-pub async fn pty_replay(
-    state: State<'_, Arc<AppState>>,
+pub async fn pty_replay_inner(
+    state: &Arc<AppState>,
     args: PtyReplayArgs,
 ) -> Result<PtyReplay, String> {
     let sessions = state.pty.sessions.lock().await;
@@ -506,6 +533,14 @@ pub async fn pty_replay(
         session_id: args.session_id,
         data_b64: engine.encode(&safe),
     })
+}
+
+#[tauri::command]
+pub async fn pty_replay(
+    state: State<'_, Arc<AppState>>,
+    args: PtyReplayArgs,
+) -> Result<PtyReplay, String> {
+    pty_replay_inner(&state, args).await
 }
 
 /// Remove terminal *query* sequences from a buffer before it is replayed into

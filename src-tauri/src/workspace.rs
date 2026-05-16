@@ -8,14 +8,18 @@ pub struct StartupWorkspace {
     pub source: String,
 }
 
-#[tauri::command]
-pub async fn workspace_startup() -> Result<Option<StartupWorkspace>, String> {
+pub async fn workspace_startup_inner() -> Result<Option<StartupWorkspace>, String> {
     let args = std::env::args().collect::<Vec<_>>();
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     Ok(startup_workspace_from_args(&args, &cwd).map(|root| StartupWorkspace {
         root: root.to_string_lossy().to_string(),
         source: "cli".into(),
     }))
+}
+
+#[tauri::command]
+pub async fn workspace_startup() -> Result<Option<StartupWorkspace>, String> {
+    workspace_startup_inner().await
 }
 
 fn startup_workspace_from_args(args: &[String], cwd: &Path) -> Option<PathBuf> {

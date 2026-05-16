@@ -22,11 +22,7 @@ pub struct FsListArgs {
     pub show_hidden: Option<bool>,
 }
 
-#[tauri::command]
-pub async fn fs_list(
-    _state: State<'_, Arc<AppState>>,
-    args: FsListArgs,
-) -> Result<Vec<FileEntry>, String> {
+pub async fn fs_list_inner(args: FsListArgs) -> Result<Vec<FileEntry>, String> {
     let path = expand_path(&args.path);
     let show_hidden = args.show_hidden.unwrap_or(false);
     tokio::task::spawn_blocking(move || -> Result<Vec<FileEntry>, String> {
@@ -62,17 +58,21 @@ pub async fn fs_list(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn fs_list(
+    _state: State<'_, Arc<AppState>>,
+    args: FsListArgs,
+) -> Result<Vec<FileEntry>, String> {
+    fs_list_inner(args).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FsReadArgs {
     pub path: String,
     pub max_bytes: Option<usize>,
 }
 
-#[tauri::command]
-pub async fn fs_read_text(
-    _state: State<'_, Arc<AppState>>,
-    args: FsReadArgs,
-) -> Result<String, String> {
+pub async fn fs_read_text_inner(args: FsReadArgs) -> Result<String, String> {
     let max = args.max_bytes.unwrap_or(256 * 1024);
     let path = expand_path(&args.path);
     tokio::task::spawn_blocking(move || -> Result<String, String> {
@@ -84,17 +84,21 @@ pub async fn fs_read_text(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn fs_read_text(
+    _state: State<'_, Arc<AppState>>,
+    args: FsReadArgs,
+) -> Result<String, String> {
+    fs_read_text_inner(args).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FsWriteArgs {
     pub path: String,
     pub content: String,
 }
 
-#[tauri::command]
-pub async fn fs_write_text(
-    _state: State<'_, Arc<AppState>>,
-    args: FsWriteArgs,
-) -> Result<(), String> {
+pub async fn fs_write_text_inner(args: FsWriteArgs) -> Result<(), String> {
     let path = expand_path(&args.path);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         std::fs::write(&path, args.content).map_err(|e| format!("write {}: {e}", path.display()))
@@ -104,10 +108,22 @@ pub async fn fs_write_text(
 }
 
 #[tauri::command]
-pub async fn fs_home() -> Result<String, String> {
-    Ok(dirs::home_dir()
+pub async fn fs_write_text(
+    _state: State<'_, Arc<AppState>>,
+    args: FsWriteArgs,
+) -> Result<(), String> {
+    fs_write_text_inner(args).await
+}
+
+pub fn fs_home_inner() -> String {
+    dirs::home_dir()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "/".to_string()))
+        .unwrap_or_else(|| "/".to_string())
+}
+
+#[tauri::command]
+pub async fn fs_home() -> Result<String, String> {
+    Ok(fs_home_inner())
 }
 
 fn expand_path(s: &str) -> PathBuf {

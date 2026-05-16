@@ -62,9 +62,8 @@ pub struct CheckpointIdArgs {
     pub id: String,
 }
 
-#[tauri::command]
-pub async fn checkpoint_save_from_session(
-    state: State<'_, Arc<AppState>>,
+pub async fn checkpoint_save_from_session_inner(
+    state: &Arc<AppState>,
     args: CheckpointSaveFromSessionArgs,
 ) -> Result<Checkpoint, String> {
     let snapshot = state
@@ -90,8 +89,15 @@ pub async fn checkpoint_save_from_session(
 }
 
 #[tauri::command]
-pub async fn checkpoint_list(
+pub async fn checkpoint_save_from_session(
     state: State<'_, Arc<AppState>>,
+    args: CheckpointSaveFromSessionArgs,
+) -> Result<Checkpoint, String> {
+    checkpoint_save_from_session_inner(&state, args).await
+}
+
+pub async fn checkpoint_list_inner(
+    state: &Arc<AppState>,
 ) -> Result<Vec<CheckpointSummary>, String> {
     let dir = state.checkpoints_dir.clone();
     tokio::task::spawn_blocking(move || list_checkpoints_blocking(&dir))
@@ -100,8 +106,14 @@ pub async fn checkpoint_list(
 }
 
 #[tauri::command]
-pub async fn checkpoint_read(
+pub async fn checkpoint_list(
     state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CheckpointSummary>, String> {
+    checkpoint_list_inner(&state).await
+}
+
+pub async fn checkpoint_read_inner(
+    state: &Arc<AppState>,
     args: CheckpointIdArgs,
 ) -> Result<Checkpoint, String> {
     let path = state.checkpoints_dir.join(format!("{}.md", sanitize_id(&args.id)));
@@ -111,8 +123,15 @@ pub async fn checkpoint_read(
 }
 
 #[tauri::command]
-pub async fn checkpoint_delete(
+pub async fn checkpoint_read(
     state: State<'_, Arc<AppState>>,
+    args: CheckpointIdArgs,
+) -> Result<Checkpoint, String> {
+    checkpoint_read_inner(&state, args).await
+}
+
+pub async fn checkpoint_delete_inner(
+    state: &Arc<AppState>,
     args: CheckpointIdArgs,
 ) -> Result<(), String> {
     let path = state.checkpoints_dir.join(format!("{}.md", sanitize_id(&args.id)));
@@ -124,6 +143,14 @@ pub async fn checkpoint_delete(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn checkpoint_delete(
+    state: State<'_, Arc<AppState>>,
+    args: CheckpointIdArgs,
+) -> Result<(), String> {
+    checkpoint_delete_inner(&state, args).await
 }
 
 pub async fn save_checkpoint_from_draft(

@@ -33,8 +33,7 @@ pub struct NoteSaveArgs {
     pub content: String,
 }
 
-#[tauri::command]
-pub async fn notes_list(state: State<'_, Arc<AppState>>) -> Result<Vec<NoteSummary>, String> {
+pub async fn notes_list_inner(state: &Arc<AppState>) -> Result<Vec<NoteSummary>, String> {
     let dir = state.notes_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<Vec<NoteSummary>, String> {
         let mut out = Vec::new();
@@ -79,16 +78,17 @@ pub async fn notes_list(state: State<'_, Arc<AppState>>) -> Result<Vec<NoteSumma
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn notes_list(state: State<'_, Arc<AppState>>) -> Result<Vec<NoteSummary>, String> {
+    notes_list_inner(&state).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct NoteIdArgs {
     pub id: String,
 }
 
-#[tauri::command]
-pub async fn notes_read(
-    state: State<'_, Arc<AppState>>,
-    args: NoteIdArgs,
-) -> Result<Note, String> {
+pub async fn notes_read_inner(state: &Arc<AppState>, args: NoteIdArgs) -> Result<Note, String> {
     let path = state.notes_dir.join(format!("{}.md", sanitize_id(&args.id)));
     let id = args.id.clone();
     tokio::task::spawn_blocking(move || -> Result<Note, String> {
@@ -115,10 +115,14 @@ pub async fn notes_read(
 }
 
 #[tauri::command]
-pub async fn notes_save(
+pub async fn notes_read(
     state: State<'_, Arc<AppState>>,
-    args: NoteSaveArgs,
+    args: NoteIdArgs,
 ) -> Result<Note, String> {
+    notes_read_inner(&state, args).await
+}
+
+pub async fn notes_save_inner(state: &Arc<AppState>, args: NoteSaveArgs) -> Result<Note, String> {
     let id = args.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let id = sanitize_id(&id);
     let path: PathBuf = state.notes_dir.join(format!("{}.md", id));
@@ -146,10 +150,14 @@ pub async fn notes_save(
 }
 
 #[tauri::command]
-pub async fn notes_delete(
+pub async fn notes_save(
     state: State<'_, Arc<AppState>>,
-    args: NoteIdArgs,
-) -> Result<(), String> {
+    args: NoteSaveArgs,
+) -> Result<Note, String> {
+    notes_save_inner(&state, args).await
+}
+
+pub async fn notes_delete_inner(state: &Arc<AppState>, args: NoteIdArgs) -> Result<(), String> {
     let path = state.notes_dir.join(format!("{}.md", sanitize_id(&args.id)));
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         if path.exists() {
@@ -159,6 +167,14 @@ pub async fn notes_delete(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn notes_delete(
+    state: State<'_, Arc<AppState>>,
+    args: NoteIdArgs,
+) -> Result<(), String> {
+    notes_delete_inner(&state, args).await
 }
 
 fn sanitize_id(id: &str) -> String {
