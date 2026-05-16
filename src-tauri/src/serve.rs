@@ -320,11 +320,12 @@ async fn dispatch(
 async fn ws_handler(
     ws: WebSocketUpgrade,
     axum::Extension(tx): axum::Extension<broadcast::Sender<ServerEvent>>,
+    AxState(state): AxState<Arc<AppState>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| ws_connection(socket, tx))
+    ws.on_upgrade(move |socket| ws_connection(socket, tx, state))
 }
 
-async fn ws_connection(mut socket: WebSocket, tx: broadcast::Sender<ServerEvent>) {
+async fn ws_connection(mut socket: WebSocket, tx: broadcast::Sender<ServerEvent>, state: Arc<AppState>) {
     let mut rx = tx.subscribe();
     loop {
         tokio::select! {
@@ -343,7 +344,27 @@ async fn ws_connection(mut socket: WebSocket, tx: broadcast::Sender<ServerEvent>
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(Message::Close(_))) | None => break,
-                    _ => {} // Phase 3: PTY input/resize control frames
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(frame) = serde_json::from_str::<serde_json::Value>(text.as_str()) {
+                            let op = frame.get("op").and_then(|v| v.as_str()).unwrap_or("");
+                            match op {
+                                "pty_write" => {
+                                    let sid = frame["session_id"].as_str().unwrap_or("");
+                                    let data = frame["data"].as_str().unwrap_or("");
+                                    let _ = state.pty.write_text(sid, data.to_string()).await;
+                                }
+                                "pty_resize" => {
+                                    let sid = frame["session_id"].as_str().unwrap_or("").to_string();
+                                    let rows = frame["rows"].as_u64().unwrap_or(30) as u16;
+                                    let cols = frame["cols"].as_u64().unwrap_or(100) as u16;
+                                    let args = crate::pty::PtyResizeArgs { session_id: sid, rows, cols };
+                                    let _ = crate::pty::pty_resize_inner(&state, args).await;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
