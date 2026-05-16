@@ -27,6 +27,27 @@ pub struct MlxConfig {
     pub extra_args: Vec<String>,
 }
 
+/// Which local inference server to launch for `MlxConfig.model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlxBackend {
+    /// mlx_vlm.server / mlx_lm.server (HF repo id or MLX safetensors dir).
+    Mlx,
+    /// llama.cpp's `llama-server` (a `.gguf` file mlx_*.server cannot read).
+    Llama,
+}
+
+impl MlxConfig {
+    /// A `model` pointing at an existing `.gguf` file is llama.cpp format —
+    /// the MLX servers can't load it, so launch `llama-server` instead.
+    /// Anything else (HF repo id, MLX safetensors dir) stays on MLX.
+    pub fn backend(&self) -> MlxBackend {
+        let m = self.model.trim();
+        let is_gguf = m.to_ascii_lowercase().ends_with(".gguf")
+            && std::path::Path::new(m).is_file();
+        if is_gguf { MlxBackend::Llama } else { MlxBackend::Mlx }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TippiConfig {
     pub name: String,
@@ -174,6 +195,37 @@ pub type SharedConfig = Arc<RwLock<Config>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_with_model(model: &str) -> MlxConfig {
+        let mut c = Config::default().mlx;
+        c.model = model.to_string();
+        c
+    }
+
+    #[test]
+    fn hf_repo_id_selects_mlx_backend() {
+        assert_eq!(
+            cfg_with_model("unsloth/gemma-4-E4B-it-UD-MLX-4bit").backend(),
+            MlxBackend::Mlx
+        );
+    }
+
+    #[test]
+    fn gguf_extension_but_missing_file_falls_back_to_mlx() {
+        assert_eq!(
+            cfg_with_model("/no/such/model-Q3_K_M.gguf").backend(),
+            MlxBackend::Mlx
+        );
+    }
+
+    #[test]
+    fn existing_gguf_file_selects_llama_backend() {
+        let p = std::env::temp_dir().join("tippi_backend_test_model.gguf");
+        std::fs::write(&p, b"x").unwrap();
+        let got = cfg_with_model(p.to_str().unwrap()).backend();
+        std::fs::remove_file(&p).ok();
+        assert_eq!(got, MlxBackend::Llama);
+    }
 
     #[test]
     fn parses_dotenv_values_without_quotes() {
