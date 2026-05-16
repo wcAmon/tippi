@@ -7,7 +7,8 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
+use crate::events::{emit as emit_event, EventSink};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -56,19 +57,23 @@ struct PtyClosedEvent<'a> {
 
 pub struct PtyManager {
     sessions: Mutex<HashMap<String, Arc<PtySession>>>,
-    app: Mutex<Option<AppHandle>>,
+    sink: Mutex<Option<Arc<dyn EventSink>>>,
 }
 
 impl PtyManager {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
-            app: Mutex::new(None),
+            sink: Mutex::new(None),
         }
     }
 
-    pub async fn set_app_handle(&self, app: AppHandle) {
-        *self.app.lock().await = Some(app);
+    pub async fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
+        *self.sink.lock().await = Some(sink);
+    }
+
+    pub async fn has_event_sink(&self) -> bool {
+        self.sink.lock().await.is_some()
     }
 
     pub async fn list(&self) -> Vec<SessionSummary> {
@@ -304,8 +309,8 @@ pub async fn pty_open(
         alive: StdMutex::new(true),
     });
 
-    let app_handle = state.pty.app.lock().await.clone();
-    spawn_reader(reader, id.clone(), buffer, app_handle, session.clone());
+    let sink = state.pty.sink.lock().await.clone();
+    spawn_reader(reader, id.clone(), buffer, sink, session.clone());
 
     state
         .pty
@@ -321,7 +326,7 @@ fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     session_id: String,
     buffer: Arc<StdMutex<RingBuffer>>,
-    app: Option<AppHandle>,
+    sink: Option<Arc<dyn EventSink>>,
     session: Arc<PtySession>,
 ) {
     std::thread::spawn(move || {
@@ -337,9 +342,10 @@ fn spawn_reader(
                         b.push(slice);
                     }
                     *session.last_activity_at.lock().unwrap() = Utc::now();
-                    if let Some(ref app) = app {
+                    if let Some(ref sink) = sink {
                         let encoded = engine.encode(slice);
-                        let _ = app.emit(
+                        emit_event(
+                            sink.as_ref(),
                             "pty-output",
                             PtyOutputEvent {
                                 session_id: &session_id,
@@ -363,8 +369,9 @@ fn spawn_reader(
             .ok()
             .flatten()
             .map(|s| s.exit_code() as i32);
-        if let Some(ref app) = app {
-            let _ = app.emit(
+        if let Some(ref sink) = sink {
+            emit_event(
+                sink.as_ref(),
                 "pty-closed",
                 PtyClosedEvent {
                     session_id: &session_id,
@@ -645,5 +652,18 @@ mod tests {
         assert_eq!(classify_command_kind("claude"), CommandKind::Claude);
         assert_eq!(classify_command_kind("/opt/homebrew/bin/codex exec hi"), CommandKind::Codex);
         assert_eq!(classify_command_kind("python script.py"), CommandKind::Custom);
+    }
+
+    #[tokio::test]
+    async fn set_event_sink_stores_sink() {
+        use crate::events::EventSink;
+        use serde_json::Value;
+        struct S;
+        impl EventSink for S {
+            fn emit_value(&self, _e: &str, _p: Value) {}
+        }
+        let m = PtyManager::new();
+        m.set_event_sink(std::sync::Arc::new(S)).await;
+        assert!(m.has_event_sink().await);
     }
 }

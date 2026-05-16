@@ -93,7 +93,7 @@ impl AppState {
 
     pub async fn boot(&self, app: AppHandle) {
         // Wire PTY events to the frontend.
-        self.pty.set_app_handle(app.clone()).await;
+        self.pty.set_event_sink(self.events().await).await;
 
         // Detect available delegate CLIs so Tippi knows what backup she has.
         let caps = detect_all().await;
