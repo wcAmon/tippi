@@ -24,6 +24,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub notes_dir: PathBuf,
     pub checkpoints_dir: PathBuf,
+    pub sessions_dir: PathBuf,
+    pub memory_path: PathBuf,
     /// In-flight screenshot requests: when a screenshot_terminal tool fires we
     /// emit an event to the frontend, register a oneshot sender here, and await
     /// the response from a `screenshot_response` Tauri command.
@@ -39,8 +41,11 @@ impl AppState {
         let data_dir = data_dir();
         let notes_dir = data_dir.join("notes");
         let checkpoints_dir = data_dir.join("checkpoints");
+        let sessions_dir = data_dir.join("sessions");
+        let memory_path = data_dir.join("memory.md");
         std::fs::create_dir_all(&notes_dir).ok();
         std::fs::create_dir_all(&checkpoints_dir).ok();
+        std::fs::create_dir_all(&sessions_dir).ok();
 
         let config = Config::load_or_default(&data_dir);
         let http = reqwest::Client::builder()
@@ -77,6 +82,8 @@ impl AppState {
             data_dir,
             notes_dir,
             checkpoints_dir,
+            sessions_dir,
+            memory_path,
             screenshot_waiters: Arc::new(Mutex::new(HashMap::new())),
             events: RwLock::new(Arc::new(NoopSink)),
         }
@@ -110,6 +117,9 @@ impl AppState {
                 tracing::warn!(error = ?e, "MLX server failed to start; Tippi chat will be offline");
             }
         }
+
+        // Restore most recent chat session from disk.
+        crate::chat::load_latest_session(self).await;
     }
 }
 

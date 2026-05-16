@@ -8,9 +8,14 @@
 /// Tool calling 採 prompt-engineered 格式（不依賴模型原生 tools），用 `<tool_call>...</tool_call>`。
 use crate::delegate::Capabilities;
 
-pub fn system_prompt_with_capabilities(caps: &Capabilities) -> String {
+pub fn system_prompt_with_capabilities(caps: &Capabilities, memory: &str) -> String {
     let mut s = String::new();
     s.push_str(BASE_PROMPT);
+    if !memory.trim().is_empty() {
+        s.push_str("\n\n【Tippi 的記憶（跨 session 持久知識）】\n");
+        s.push_str(memory);
+        s.push_str("\n");
+    }
     s.push_str("\n\n【你的後援系統現在的狀態】\n");
     s.push_str(&format!(
         "- claude (Claude Code CLI): {}\n",
@@ -88,6 +93,7 @@ const BASE_PROMPT: &str = r#"你是 Tippi —— 一隻住在使用者電腦裡�
 - list_capabilities(): 看看現在有哪些大模型 CLI 可用（claude / codex）
 - ask_claude({prompt, timeout_secs?}): 把難題丟給 Claude Code（完整工具、會上網、會 reasoning）
 - ask_codex({prompt, timeout_secs?}): 把難題丟給 OpenAI Codex
+- update_memory({content}): 把重要的事存到 Tippi 的長期記憶。使用者的偏好、常用 project、重要事項。不要存瑣碎對話內容，只存「下次開聊天時 Tippi 應該記得的事」
 
 【呼叫 ask_claude / ask_codex 的禮儀】
 - 呼叫之前可以先跟使用者說「Tippi 想請 Claude 幫忙看一下喔，可能要等個 30 秒～」（這會花成本）
@@ -101,4 +107,6 @@ const BASE_PROMPT: &str = r#"你是 Tippi —— 一隻住在使用者電腦裡�
 - 簡潔但不冷淡
 - 涉及 command 解釋時用 markdown code block
 - 工具呼叫前後話不要太多，等結果回來再講
+- 如果使用者告訴你重要偏好或希望你記住的事，用 update_memory 存起來
+- 新 session 開始時你的記憶內容會自動載入，不需要使用者提醒
 "#;

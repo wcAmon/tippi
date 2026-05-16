@@ -55,12 +55,49 @@ pub struct ChatTurn {
 
 pub struct ChatState {
     pub turns: RwLock<Vec<ChatTurn>>,
+    pub session_id: RwLock<String>,
 }
 
 impl ChatState {
     pub fn new() -> Self {
         Self {
             turns: RwLock::new(Vec::new()),
+            session_id: RwLock::new(uuid::Uuid::new_v4().to_string()),
+        }
+    }
+}
+
+pub async fn save_session(state: &AppState) {
+    let turns = state.chat.turns.read().await.clone();
+    let session_id = state.chat.session_id.read().await.clone();
+    let path = state.sessions_dir.join(format!("{session_id}.json"));
+    if let Ok(json) = serde_json::to_string_pretty(&turns) {
+        let _ = tokio::fs::write(path, json).await;
+    }
+}
+
+pub async fn load_latest_session(state: &AppState) {
+    let Ok(entries) = std::fs::read_dir(&state.sessions_dir) else { return };
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+        if let Ok(meta) = path.metadata() {
+            if let Ok(modified) = meta.modified() {
+                if newest.as_ref().map_or(true, |(t, _)| modified > *t) {
+                    newest = Some((modified, path));
+                }
+            }
+        }
+    }
+    if let Some((_, path)) = newest {
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            if let Ok(turns) = serde_json::from_str::<Vec<ChatTurn>>(&data) {
+                *state.chat.turns.write().await = turns;
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    *state.chat.session_id.write().await = stem.to_string();
+                }
+            }
         }
     }
 }
@@ -173,6 +210,7 @@ pub async fn chat_send_inner(
     let cfg = state.config.read().await.clone();
     let caps = state.capabilities.read().await.clone();
     let sink = state.events().await;
+    let memory = tokio::fs::read_to_string(&state.memory_path).await.unwrap_or_default();
 
     let user_turn = ChatTurn {
         id: uuid::Uuid::new_v4().to_string(),
@@ -190,6 +228,7 @@ pub async fn chat_send_inner(
         state.chat.turns.read().await.as_slice(),
         &args.context,
         &caps,
+        &memory,
     );
 
     let mut tool_uses: Vec<ToolUse> = Vec::new();
@@ -361,6 +400,8 @@ pub async fn chat_send_inner(
         );
     }
 
+    save_session(state).await;
+
     Ok(assistant_turn)
 }
 
@@ -396,7 +437,9 @@ pub async fn chat_history(state: State<'_, Arc<AppState>>) -> Result<Vec<ChatTur
 
 #[tauri::command]
 pub async fn chat_clear(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    *state.chat.session_id.write().await = uuid::Uuid::new_v4().to_string();
     state.chat.turns.write().await.clear();
+    save_session(&state).await;
     Ok(())
 }
 
@@ -457,15 +500,17 @@ fn build_messages(
     history: &[ChatTurn],
     context: &Option<String>,
     capabilities: &Capabilities,
+    memory: &str,
 ) -> Vec<OAIMessage> {
     let mut out = Vec::new();
-    out.push(OAIMessage::text("system", system_prompt_with_capabilities(capabilities)));
+    out.push(OAIMessage::text("system", system_prompt_with_capabilities(capabilities, memory)));
     if let Some(ctx) = context {
         if !ctx.trim().is_empty() {
             out.push(OAIMessage::text("user", format!("【附帶 context】\n{}", ctx)));
         }
     }
-    for turn in history {
+    let window_start = history.len().saturating_sub(20);
+    for turn in &history[window_start..] {
         match turn.role {
             Role::User => {
                 if turn.images.is_empty() {
@@ -961,6 +1006,29 @@ async fn run_tool(
             let value = match ask_codex(&prompt, secs).await {
                 Ok(out) => json!({"ok": true, "stdout": out}),
                 Err(e) => json!({"error": e}),
+            };
+            (value, None)
+        }
+        "update_memory" => {
+            let content = call
+                .arguments
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if content.trim().is_empty() {
+                return (json!({"error": "content is empty"}), None);
+            }
+            let mut existing = tokio::fs::read_to_string(&state.memory_path)
+                .await
+                .unwrap_or_default();
+            if !existing.is_empty() && !existing.ends_with('\n') {
+                existing.push('\n');
+            }
+            existing.push_str(&format!("- {}\n", content.trim()));
+            let value = match tokio::fs::write(&state.memory_path, &existing).await {
+                Ok(_) => json!({"ok": true, "note": "已存入記憶"}),
+                Err(e) => json!({"error": format!("write failed: {e}")}),
             };
             (value, None)
         }

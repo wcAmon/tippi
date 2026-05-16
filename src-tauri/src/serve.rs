@@ -133,7 +133,9 @@ async fn dispatch(
         }
 
         "chat_clear" => {
+            *state.chat.session_id.write().await = uuid::Uuid::new_v4().to_string();
             state.chat.turns.write().await.clear();
+            crate::chat::save_session(state).await;
             Value::Null
         }
 
