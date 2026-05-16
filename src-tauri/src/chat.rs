@@ -1001,9 +1001,4 @@ mod tests {
         assert!(!looks_like_pending_tool_call("嗨"));
     }
 
-    #[test]
-    fn chat_module_uses_event_sink_helper() {
-        fn _assert(_s: &dyn crate::events::EventSink) {}
-        assert!(true);
-    }
 }
