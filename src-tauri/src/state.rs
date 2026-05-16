@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::AppHandle;
 use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::chat::ChatState;
@@ -91,7 +90,7 @@ impl AppState {
         *self.events.write().await = sink;
     }
 
-    pub async fn boot(&self, app: AppHandle) {
+    pub async fn boot(&self) {
         // Wire PTY events to the frontend.
         self.pty.set_event_sink(self.events().await).await;
 

@@ -86,9 +86,9 @@ pub fn run() {
             let state_for_boot = state.clone();
             tauri::async_runtime::spawn(async move {
                 state_for_boot
-                    .set_events(std::sync::Arc::new(crate::events::TauriSink(handle.clone())))
+                    .set_events(std::sync::Arc::new(crate::events::TauriSink(handle)))
                     .await;
-                state_for_boot.boot(handle).await;
+                state_for_boot.boot().await;
             });
 
             Ok(())

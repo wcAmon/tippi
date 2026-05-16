@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use serde::Serialize;
 use serde_json::Value;
 
@@ -37,7 +35,7 @@ impl EventSink for NoopSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
     struct CollectingSink {
