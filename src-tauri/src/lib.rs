@@ -17,6 +17,7 @@ mod mlx;
 mod notes;
 mod pty;
 mod search;
+pub mod serve;
 mod shell;
 mod state;
 mod tippi;
